@@ -39,9 +39,6 @@ const SETTINGS = [
     { key: "panel-show-battery", property: "panelShowBattery" },
     { key: "panel-show-power", property: "panelShowPower" },
     { key: "panel-show-profile", property: "panelShowProfile" },
-    /* Not shown anywhere: whether the three above have been read once into
-     * the list that replaced them. */
-    { key: "panel-text-migrated", property: "panelTextMigrated" },
 
     { key: "show-profiles", property: "showProfiles" },
     { key: "show-cpu", property: "showCpu" },
@@ -89,7 +86,7 @@ function unboundKeys(values) {
 }
 
 /* What the three switches say, which is only read where the list is on
- * "Choose below" - and once, on the way past them. */
+ * "Choose below". */
 function panelSwitches(values) {
     return {
         battery: values.panelShowBattery,

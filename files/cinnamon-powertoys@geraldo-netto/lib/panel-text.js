@@ -46,34 +46,6 @@ function panelParts(choice, switches) {
     }
 }
 
-/*
- * The list entry that means what the three switches meant.
- *
- * A machine that has run this applet before has them set the way somebody
- * wanted them, and a setting that did not exist then arrives at its default -
- * so without this an upgrade would quietly take the power draw out of
- * somebody's panel. Where the switches say what one of the entries says, that
- * entry is the answer; where they say something else, the answer is "custom"
- * and the switches go on doing exactly what they did.
- *
- * It is read once per install and can never be run again to see whether it was
- * right, which is the whole reason it is worth having out here.
- */
-function migratedPanelText(switches) {
-    let chosen = switches || {};
-    let battery = !!chosen.battery;
-    let power = !!chosen.power;
-    let profile = !!chosen.profile;
-
-    if (battery && !power && !profile)
-        return "battery";
-    if (battery && power && !profile)
-        return "battery-power";
-    if (!battery && !power && !profile)
-        return "none";
-    return "custom";
-}
-
 /* "auto" settled: the battery if there is one, otherwise the profile if
  * there is one. The label needs to know as well as the icon does. */
 function iconSource(data, wanted, profile) {

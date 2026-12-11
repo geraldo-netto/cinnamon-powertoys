@@ -73,10 +73,6 @@
         "description": "Active power profile",
         "dependency": "panel-text=custom"
     },
-    "panel-text-migrated": {
-        "type": "generic",
-        "default": false
-    },
     "menu-section": {
         "type": "section",
         "description": "Menu"

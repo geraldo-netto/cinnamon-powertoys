@@ -42,7 +42,6 @@ const Log = require("./lib/log.js");
 const MonitorWatch = require("./lib/monitor-watch.js");
 const Notifications = require("./lib/notifications.js");
 const Once = require("./lib/once.js");
-const PanelText = require("./lib/panel-text.js");
 const Poll = require("./lib/poll.js");
 const PendingProfile = require("./lib/pending-profile.js");
 const PowerSupply = require("./lib/power-supply.js");
@@ -480,9 +479,6 @@ class PowerToysApplet extends Applet.TextIconApplet {
     _begin() {
         this._registerHotkeys();
         this._startPolling();
-        /* Before the greeting: it is the greeting that marks the install as
-         * one that has run before, which is what this reads. */
-        this._migratePanelText();
         this._normalizeAlertLevels();
         this._update();
         this._introduce();
@@ -1192,27 +1188,6 @@ class PowerToysApplet extends Applet.TextIconApplet {
 
         present("alert policy", () =>
             this._alerts.check(data, this._alertLimits()));
-    }
-
-    /*
-     * The switches, read once into the list that replaced them.
-     *
-     * Which entry means what they meant is lib/panel-text.js; what is here is
-     * the once: a fresh install has nothing to read, because `introduced` is
-     * still false, the switches are still at their defaults and the default
-     * entry already means what they mean. Run this before the greeting, which
-     * is what sets that flag.
-     */
-    _migratePanelText() {
-        if (this.panelTextMigrated)
-            return;
-        if (this.introduced) {
-            let wanted = PanelText.migratedPanelText(
-                SettingsTable.panelSwitches(this));
-            if (wanted !== this.panelText)
-                this.settings.setValue("panel-text", wanted);
-        }
-        this.settings.setValue("panel-text-migrated", true);
     }
 
     _panelOptions() {

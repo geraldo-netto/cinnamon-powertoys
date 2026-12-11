@@ -101,40 +101,6 @@ cases["a setting that says nothing recognisable still draws something"] = functi
                       "and switches that are not there are not on");
 };
 
-cases["an upgrade keeps the panel somebody already had"] = function () {
-    /*
-     * Read once per install, on the way past the three switches to the list
-     * that replaced them - and never again, which is why it is worth being
-     * able to ask it at all.
-     */
-    Harness.equal(PanelText.migratedPanelText({ battery: true, power: false, profile: false }),
-                  "battery", "the default arrangement");
-    Harness.equal(PanelText.migratedPanelText({ battery: true, power: true, profile: false }),
-                  "battery-power", "the charge and the draw");
-    Harness.equal(PanelText.migratedPanelText({ battery: false, power: false, profile: false }),
-                  "none", "a panel that said nothing goes on saying nothing");
-    Harness.equal(PanelText.migratedPanelText({ battery: false, power: false, profile: true }),
-                  "custom", "and anything else keeps the switches doing what they did");
-};
-
-cases["what the switches meant is what the entry chosen for them means"] = function () {
-    /*
-     * The two halves against each other, over all eight arrangements: whatever
-     * entry the migration picks has to draw the same panel the switches drew,
-     * or an upgrade silently changes what somebody is looking at.
-     */
-    for (let battery of [false, true]) {
-        for (let power of [false, true]) {
-            for (let profile of [false, true]) {
-                let switches = { battery: battery, power: power, profile: profile };
-                let chosen = PanelText.migratedPanelText(switches);
-                Harness.deepEqual(PanelText.panelParts(chosen, switches), switches,
-                                  JSON.stringify(switches) + " became " + chosen);
-            }
-        }
-    }
-};
-
 /* ------------------------------------------------------------------ */
 /* which of the three things the icon is drawn from                     */
 
