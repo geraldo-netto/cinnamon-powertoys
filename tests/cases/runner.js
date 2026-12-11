@@ -66,3 +66,20 @@ cases["the mutation planner names nested case files as the runner does"] = funct
         { "nested/deep": "Harness.requireXlet(\"./lib/io.js\");\n", "top": "" });
     Harness.deepEqual(ranked, ["nested/deep"], "the nested case is ranked by its path");
 };
+
+cases["a run that selects no case is not a success"] = function () {
+    runnerTree({ "top.js": PASSING }, run => {
+        let mistyped = run(["no case is called this"]);
+        Harness.ok(mistyped.status !== 0 && mistyped.status !== 1,
+                   "a filter matching nothing has its own unsuccessful status: " +
+                   mistyped.status);
+        Harness.ok((mistyped.stdout + mistyped.stderr).indexOf("no case") >= 0,
+                   "and says so: " + mistyped.stdout + mistyped.stderr);
+        Harness.equal(run(["passes"]).status, 0, "while a filter that matches succeeds");
+    });
+    runnerTree({}, run => {
+        let empty = run([]);
+        Harness.ok(empty.status !== 0 && empty.status !== 1,
+                   "an empty case tree is not a pass: " + empty.status);
+    });
+};

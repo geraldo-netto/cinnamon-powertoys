@@ -11,6 +11,9 @@
  *        cjs tests/run.js --fail-fast --prioritize ddc,hardware
  *
  * --prioritize changes case-file order without filtering anything.
+ *
+ * Exit status: 0 every selected case passed, 1 one failed, 2 a usage error,
+ * 3 no case was selected at all.
  * --fail-fast stops at the first real failure. Together they let mutation
  * testing try the cases nearest to a changed library first while retaining
  * the whole suite as the proof that a survivor really survived.
@@ -140,6 +143,15 @@ if (skipped.length > 0) {
 }
 
 Harness.writeCoverageManifest();
+
+/* A run that selected nothing proved nothing: a mistyped filter, or a case
+ * tree that is empty, is not a pass. Its own status, so it is not read as a
+ * failing case either. */
+if (passed + failed + skipped.length === 0) {
+    printerr("tests FAIL   no case selected" +
+             (filters.length > 0 ? " by " + JSON.stringify(filters) : ""));
+    System.exit(3);
+}
 
 print("tests ok     " + passed + " passed" +
       (skipped.length > 0 ? ", " + skipped.length + " skipped" : "") +
