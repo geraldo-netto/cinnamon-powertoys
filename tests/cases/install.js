@@ -103,7 +103,7 @@ function scratch(options, body) {
         let path = GLib.getenv("PATH") || "/usr/bin:/bin";
         if (options.rmdirStatus || options.signalPublish || options.failedReload ||
                 options.mismatchedReload || options.evalRefused ||
-                options.runningQueryFailure ||
+                options.runningQueryFailure || options.interruptAt ||
                 options.uninstallRuntime || options.uninstallQueryFailure ||
                 options.uninstallThemeFailure) {
             let bin = directory + "/bin";
@@ -199,6 +199,44 @@ function scratch(options, body) {
                     "esac\n");
                 GLib.chmod(bin + "/gdbus", 0o700);
                 options.reloadState = state;
+            }
+            /* A live session that loads whatever is at the target when asked
+             * to reload, recording which generation that was, and an
+             * interruption delivered to the installer right after the first
+             * theme reload or applet reload it asks for. */
+            if (options.interruptAt) {
+                let reloads = directory + "/reloads";
+                let themes = directory + "/themes";
+                let loaded = directory + "/loaded";
+                GLib.file_set_contents(reloads, "0\n");
+                GLib.file_set_contents(themes, "0\n");
+                GLib.file_set_contents(loaded, "old\n");
+                let interrupt = what =>
+                    (options.interruptAt === what
+                        ? "    [ \"$count\" = 1 ] && kill -TERM \"$PPID\"\n" : "");
+                GLib.file_set_contents(bin + "/gdbus",
+                    "#!/bin/sh\n" +
+                    "case \"$*\" in\n" +
+                    "  *GetRunningXletUUIDs*)\n" +
+                    "    echo \"(['" + UUID + "'],)\";;\n" +
+                    "  *ReloadXlet*)\n" +
+                    "    count=$(($(cat '" + reloads + "') + 1)); echo $count > '" + reloads + "'\n" +
+                    "    if [ -f '" + target + "/marker' ]; then echo old > '" + loaded + "';\n" +
+                    "    else echo new > '" + loaded + "'; fi\n" +
+                    interrupt("reload") +
+                    "    :;;\n" +
+                    "  *_changeTheme*)\n" +
+                    "    count=$(($(cat '" + themes + "') + 1)); echo $count > '" + themes + "'\n" +
+                    "    echo \"(true, '')\"\n" +
+                    interrupt("theme") +
+                    "    :;;\n" +
+                    "  *Eval*)\n" +
+                    "    echo \"(true, '\\\"" + target + "\\\"')\";;\n" +
+                    "esac\n");
+                GLib.chmod(bin + "/gdbus", 0o700);
+                options.reloads = reloads;
+                options.themes = themes;
+                options.loaded = loaded;
             }
             if (options.runningQueryFailure) {
                 GLib.file_set_contents(bin + "/gdbus", "#!/bin/sh\nexit 23\n");
@@ -619,6 +657,38 @@ cases["a failed live reload restores and reactivates the previous applet"] = fun
         Harness.equal(read(options.themeState), "2",
                       "the theme was loaded once forward and once after CSS rollback");
         Harness.deepEqual(temporaryEntries(tree), [], "the rollback left no private trees");
+    });
+};
+
+/* Activation is registered for rollback before it starts: an interruption
+ * after Cinnamon has loaded the new generation has to put the runtime back
+ * with the files, not leave it running files that were rolled back under it. */
+cases["an upgrade interrupted after the reload restores the runtime too"] = function () {
+    let options = { interruptAt: "reload" };
+    scratch(options, tree => {
+        let outcome = install(tree, true);
+        Harness.ok(outcome.status !== 0, "the interruption fails the upgrade");
+        Harness.equal(read(tree.target + "/marker"), "old", "the prior tree is on disk");
+        Harness.equal(read(options.loaded), "old",
+                      "and it is the generation Cinnamon runs: " + outcome.stderr);
+        Harness.equal(read(options.reloads), "2", "the previous applet was reloaded");
+        Harness.equal(read(options.themes), "2",
+                      "and the theme reloaded over the restored stylesheet");
+        Harness.ok(outcome.stderr.indexOf("Restored and reloaded") >= 0,
+                   "the restoration is reported: " + outcome.stderr);
+        Harness.deepEqual(temporaryEntries(tree), [], "the rollback left no private trees");
+    });
+};
+
+cases["an upgrade interrupted during the theme reload restores the theme"] = function () {
+    let options = { interruptAt: "theme" };
+    scratch(options, tree => {
+        let outcome = install(tree, true);
+        Harness.ok(outcome.status !== 0, "the interruption fails the upgrade");
+        Harness.equal(read(tree.target + "/marker"), "old", "the prior tree is on disk");
+        Harness.equal(read(options.themes), "2",
+                      "the theme was reloaded again over the restored stylesheet");
+        Harness.equal(read(options.loaded), "old", "Cinnamon runs the previous applet");
     });
 };
 

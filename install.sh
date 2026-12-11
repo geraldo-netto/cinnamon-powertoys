@@ -198,11 +198,12 @@ cleanup() {
         TRANSLATION_BACKUP_RETAINED=yes
         status=1
     fi
+    # Theme first and applet second, as on the way forward.
+    if [ "$THEME_CHANGED" = yes ] && [ "$restored" = yes ] && ! reload_theme; then
+        echo "restored the previous stylesheet but could not reload the theme" >&2
+        status=1
+    fi
     if [ "$ROLLBACK_RELOAD" = yes ] && [ "$restored" = yes ]; then
-        if [ "$THEME_CHANGED" = yes ] && ! reload_theme; then
-            echo "restored the previous stylesheet but could not reload the theme" >&2
-            status=1
-        fi
         restore_status=0
         reload_and_verify "$TARGET_SOURCE" || restore_status=$?
         if [ "$restore_status" -eq 0 ] || [ "$restore_status" -eq 3 ]; then
@@ -355,12 +356,21 @@ fi
 # two races, and the theme reload can tear down an applet that is still coming
 # up and leave it off the panel altogether. The files are already in place by
 # now, so the theme reload sees the new stylesheet either way.
+#
+# Both are registered for rollback before they are asked for, not after a
+# verification fails: an interruption once Cinnamon has taken the new theme or
+# loaded the new applet would otherwise restore the old files under a runtime
+# still running the new ones. Undoing an activation that never happened
+# reloads what is already loaded, which costs nothing.
+ROLLBACK_RELOAD=$was_running
 themed=no
 # A session can refuse Eval, hence the note further down when this does not
 # work.
+THEME_CHANGED=yes
 if reload_theme; then
     themed=yes
-    THEME_CHANGED=yes
+else
+    THEME_CHANGED=no
 fi
 
 # Reloading only works once the applet is enabled on a panel; on a first
@@ -380,7 +390,6 @@ if [ "$was_running" = yes ] && [ "$reloaded" != yes ]; then
     else
         echo "the replacement did not start; restoring the previous applet" >&2
     fi
-    ROLLBACK_RELOAD=yes
     exit 1
 fi
 
