@@ -412,6 +412,28 @@ cases["the module's own call answers rather than throwing"] = function () {
     control.destroy();
 };
 
+cases["without a call of its own the control reads through its D-Bus call"] = function () {
+    /* The default transport is the one production uses, and every other case
+     * hands in a call of its own. The bus reach is replaced underneath it, so
+     * what is held is the forwarding alone and nothing is asked of a bus. */
+    let asked = [];
+    let Forwarding = class extends Bluez.BluezBatteries {
+        _dbusCall(path, iface, method, onDone, cancellable) {
+            asked.push([path, iface, method, cancellable === undefined ? "none" : "given"]);
+            onDone(null);
+        }
+    };
+    let control = new Forwarding(null, undefined, null);
+    try {
+        Harness.ok(asked.length > 0, "the startup read went through the module's own call");
+        Harness.deepEqual(asked[0].slice(0, 3),
+                          ["/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects"],
+                          "asking for the object tree");
+    } finally {
+        control.destroy();
+    }
+};
+
 cases["bluetoothd going away empties the list and says so"] = function () {
     let objects = tree({ [HEADSET]: device("BW01", "audio-headset", true, 90) });
     let reads = 0;

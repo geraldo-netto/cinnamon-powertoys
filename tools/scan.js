@@ -2,13 +2,12 @@
  * Just enough of a JavaScript tokeniser to tell code from what is written in
  * it.
  *
- * Two tools need the same answer and must not disagree about it: the coverage
- * report, working out where a function ends by matching its braces, and the
- * mutation runner, which must not edit an operator that is part of a doc block
- * or a regular expression. Both would be wrong about the first interesting
- * case they met if either counted characters with a regex - this project's
- * sources are full of braces in strings, doc blocks in front of every
- * function, and patterns like /^\s+([^:]+):\s+(.*?)\s*$/.
+ * The mutation runner needs the answer, since it must not edit an operator
+ * that is part of a doc block or a regular expression, and so do the cases
+ * that ask the sources which names they write as literals. Either would be
+ * wrong about the first interesting case it met if it counted characters with
+ * a regex - this project's sources are full of braces in strings, doc blocks
+ * in front of every function, and patterns like /^\s+([^:]+):\s+(.*?)\s*$/.
  *
  * Nothing here parses. What it produces is a mask: the same text with every
  * character that belongs to a string, a comment or a pattern replaced by a
@@ -158,32 +157,4 @@ function lineAt(text, position) {
             line++;
     }
     return line;
-}
-
-/*
- * Where every block closes, by the line it opened on.
- *
- * One entry per opening line, in the order they opened, since a line can open
- * more than one - `.sort((a, b) => {` opens the call and the body on the same
- * line as far as this is concerned.
- */
-function blocks(source) {
-    let code = mask(source);
-    let opens = [];
-    let closes = {};
-    let line = 1;
-
-    for (let i = 0; i < code.length; i++) {
-        if (code[i] === "\n")
-            line++;
-        else if (code[i] === "{")
-            opens.push(line);
-        else if (code[i] === "}") {
-            let open = opens.pop();
-            if (open !== undefined)
-                closes[open] = (closes[open] || []).concat([line]);
-        }
-    }
-
-    return closes;
 }

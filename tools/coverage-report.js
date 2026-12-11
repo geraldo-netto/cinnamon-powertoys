@@ -9,10 +9,11 @@
  * because a file of small well covered functions carries an untouched one
  * without the total moving much.
  *
- * So this works out each function's extent from the source itself, attributes
- * every executable line to the innermost function containing it, and reports
- * one figure per function. The gate is per function too: the run fails naming
- * the functions under the minimum, not the files.
+ * So this works out each function's extent from the source itself - the
+ * engine's own parse of it, in tools/measure.js - attributes every executable
+ * line to the functions whose code is on it, and reports one figure per
+ * function. The gate is per function too: the run fails naming the functions
+ * under the minimum, not the files.
  *
  * Usage: coverage-report.js <coverage-dir> [--min N] [--quiet]
  *
@@ -36,98 +37,11 @@ const TOOLS = scriptDir();
 
 imports.searchPath.unshift(TOOLS);
 const Loader = imports.loader;
-const Scan = imports.scan;
+const Measure = imports.measure;
 const Sources = imports.sources;
-
-/*
- * What a function covers, given where it starts.
- *
- * The brace that opens the body is the first one at or after the declaration,
- * and its match is where the function ends. An arrow function with no body
- * braces - `entry => entry.key` - has no brace of its own and would otherwise
- * swallow whichever block follows it, so a brace further off than the line
- * after the declaration is taken as somebody else's and the function is left
- * standing for its own line alone.
- */
-function extent(closes, start) {
-    for (let line = start; line <= start + 1; line++) {
-        if (closes[line])
-            return { start: start, end: closes[line][0] };
-    }
-    return { start: start, end: start };
-}
 
 /* ---------------------------------------------------------------- */
 /* the measurement                                                   */
-
-/* One record per measured file: its functions, and how often each line ran. */
-function parseLcov(text) {
-    let files = [];
-    let current = null;
-
-    for (let line of text.split("\n")) {
-        let colon = line.indexOf(":");
-        let tag = colon < 0 ? line : line.slice(0, colon);
-        let rest = colon < 0 ? "" : line.slice(colon + 1);
-
-        if (tag === "SF") {
-            current = { path: rest, functions: [], hits: {}, branches: {} };
-            files.push(current);
-        } else if (!current) {
-            continue;
-        } else if (tag === "FN") {
-            let [at, ...name] = rest.split(",");
-            current.functions.push({ line: Number(at), name: name.join(",") });
-        } else if (tag === "DA") {
-            let [at, count] = rest.split(",");
-            current.hits[Number(at)] = Number(count);
-        } else if (tag === "BRDA") {
-            let [at, , , taken] = rest.split(",");
-            let key = Number(at);
-            current.branches[key] = current.branches[key] || [];
-            current.branches[key].push(taken === "-" ? 0 : Number(taken));
-        }
-    }
-
-    return files;
-}
-
-/*
- * Every executable line, given to the innermost function that contains it.
- *
- * Innermost, because a callback is its own function: the lines inside a
- * monitor's reply belong to the reply and not to the call that sent it, and
- * counting them for both would say a function is covered because something
- * inside it was.
- */
-function attribute(functions, hits) {
-    let ordered = functions.slice().sort((a, b) => (a.end - a.start) - (b.end - b.start));
-    let owner = {};
-
-    for (let at in hits) {
-        let line = Number(at);
-        for (let entry of ordered) {
-            if (line >= entry.start && line <= entry.end) {
-                owner[line] = entry;
-                break;
-            }
-        }
-    }
-
-    for (let entry of functions) {
-        entry.lines = 0;
-        entry.covered = 0;
-    }
-
-    for (let at in owner) {
-        let entry = owner[at];
-        entry.lines++;
-        if (hits[at] > 0)
-            entry.covered++;
-    }
-
-    return functions;
-}
 
 function percentage(covered, total) {
     return total === 0 ? 100 : Math.round(covered / total * 1000) / 10;
@@ -176,8 +90,8 @@ function unmeasuredFiles(sources) {
 /*
  * The same question of the tooling, which the run also measures.
  *
- * `scan.js` is what works out where a function ends, so every figure printed
- * above rests on it; `loader.js` is the wrapper the whole suite compiles its
+ * `measure.js` is what works out which lines are whose, so every figure
+ * printed above rests on it; `loader.js` is the wrapper the whole suite compiles its
  * modules with. Both run inside the suite's own process on every run, and
  * neither was measured, listed, or mentioned - the report spoke for the
  * applet as though the tools that produce the report were not code.
@@ -240,7 +154,7 @@ function readManifest() {
 let lcov;
 let sources;
 try {
-    lcov = parseLcov(Loader.read(directory + "/coverage.lcov"));
+    lcov = Measure.parseLcov(Loader.read(directory + "/coverage.lcov"));
     sources = readManifest();
 } catch (error) {
     printerr("no coverage in " + directory + ": " + error.message);
@@ -309,6 +223,7 @@ for (let name in sources)
     byName[GLib.path_get_basename(sources[name]).replace(/\.js$/, "")] = sources[name];
 
 let below = [];
+let unplaced = [];
 let reports = [];
 let measuredPaths = {};
 
@@ -319,15 +234,11 @@ for (let file of lcov) {
         continue;
     measuredPaths[source] = true;
 
-    let closes = Scan.blocks(Loader.read(source));
-
     /* The module body itself is not a function anybody wrote; its "coverage"
      * is whether the file was loaded, which the loading case already says. */
-    let functions = file.functions
-        .filter(entry => entry.name !== "top-level" && entry.name !== "__xlet")
-        .map(entry => Object.assign(extent(closes, entry.line), { name: entry.name }));
-
-    attribute(functions, file.hits);
+    let placed = Measure.place(Loader.read(source), file.functions
+        .filter(entry => entry.name !== "top-level" && entry.name !== "__xlet"));
+    let functions = Measure.attribute(placed.functions, file.hits);
 
     let totals = { lines: 0, covered: 0 };
     for (let at in file.hits) {
@@ -337,6 +248,8 @@ for (let file of lcov) {
     }
 
     let short = source.slice(source.lastIndexOf("/", source.lastIndexOf("/") - 1) + 1);
+    for (let entry of placed.unplaced)
+        unplaced.push({ source: short, entry: entry });
     reports.push({ source: short, path: source, tool: toolPaths[source] === true,
                    functions: functions, totals: totals });
 
@@ -383,7 +296,7 @@ let covered = sum(reports, report => report.totals.covered);
 
 /* The share is of the applet, so it is counted over the applet alone. The
  * tools are measured by the same run and reported by the same gate, but a
- * line of tools/scan.js is not a line of the applet and adding it to this
+ * line of tools/measure.js is not a line of the applet and adding it to this
  * figure would move the one number that is supposed to say how much of the
  * applet a report speaks for. */
 let appletLines = sum(reports.filter(report => !report.tool),
@@ -414,7 +327,7 @@ if (!quiet && missingTools.length > 0) {
 /*
  * And that caption is a rule too. A module under tools/ that the suite loads
  * nothing of is a file every gate's answer may depend on and no case has ever
- * executed - which is what scan.js was.
+ * executed - which is what scan.js, the tokeniser, once was.
  */
 let unloaded = Sources.unexpectedTools(missingTools);
 if (unloaded.length > 0) {
@@ -442,6 +355,19 @@ if (unexplained.length > 0) {
     for (let entry of Sources.lines(unexplained))
         printerr("  " + entry);
     printerr("every file under lib/ has to be loaded by some case");
+    System.exit(1);
+}
+
+/*
+ * A function the measurement names where the source has none says the source
+ * read is not the one that ran. Any figure worked out from it would be a
+ * guess at which lines are whose, so there is none.
+ */
+if (unplaced.length > 0) {
+    printerr("coverage FAIL " + unplaced.length +
+             " measured functions are not where the source has a function:");
+    for (let miss of unplaced)
+        printerr("  " + miss.source + ":" + miss.entry.line + " " + miss.entry.name);
     System.exit(1);
 }
 

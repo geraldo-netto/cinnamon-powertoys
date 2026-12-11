@@ -1249,6 +1249,24 @@ cases["a destroyed monitor lets go of every handler it connected"] = function ()
     Harness.equal(monitor._displaySignalId, 0, "the display property sentinel is cleared");
 };
 
+cases["a display proxy that is already gone does not stop teardown"] = function () {
+    let monitor = monitorOn(busFor(managerFor([BAT0]), { [BAT0]: proxyFor() }));
+    let attempts = 0;
+    monitor._display = {
+        disconnect() {
+            attempts++;
+            throw new Error("the proxy was finalized");
+        },
+    };
+    monitor._displaySignalId = 5;
+
+    monitor.destroy();
+
+    Harness.equal(attempts, 1, "its handler was asked to go");
+    Harness.equal(monitor._displaySignalId, 0, "and the sentinel is cleared regardless");
+    Harness.equal(monitor.available, false, "the rest of teardown still ran");
+};
+
 cases["a proxy that is neither an answer nor a reason is no proxy"] = function () {
     /*
      * The guards read "an error or no proxy", and both halves are needed: a

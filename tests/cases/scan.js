@@ -1,18 +1,14 @@
 /*
- * The tokeniser both reports are worked out with.
+ * The tokeniser the mutation runner edits sources through.
  *
- * tools/scan.js is not the applet, and it is the reason every figure the
- * coverage gate prints is what it is: `blocks` is what says where a function
- * ends, so a mask that got a doc comment or a regular expression wrong would
- * move a function's extent and quietly change its percentage - upward, since
- * a function credited with lines it does not own is usually credited with
- * covered ones. The mutation runner reads the same mask to decide which
- * characters it may edit, so the same mistake there rewrites an operator
- * inside a string and calls the survivor a gap in the suite.
+ * tools/scan.js is not the applet. Its mask is what the mutation runner reads
+ * to decide which characters it may edit, so a mask that got a doc comment or
+ * a regular expression wrong rewrites an operator inside a string and calls
+ * the survivor a gap in the suite; its literals are what the asset and
+ * message cases ask the sources for.
  *
- * Nothing had ever executed a line of it: it is loaded by tools/mutate.js and
- * by tools/coverage-report.js, both of which are processes of their own, so
- * the suite ran none of it and the coverage report - which runs on it - did
+ * Nothing had ever executed a line of it: it is loaded by tools/mutate.js, a
+ * process of its own, so the suite ran none of it and the coverage report did
  * not list it either. What is held here is the cases the file's own header
  * says it exists for, each one taken from the applet's sources: braces inside
  * strings, doc blocks in front of every function, and patterns with braces
@@ -66,8 +62,6 @@ cases["braces inside strings are not braces"] = function () {
     let mask = masked(source);
     Harness.equal((mask.match(/\{/g) || []).length, 1, "one opening brace, the real one");
     Harness.equal((mask.match(/\}/g) || []).length, 1, "and one closing brace");
-    Harness.deepEqual(Scan.blocks(source), { 1: [3] },
-                      "so the function opens on line one and closes on line three");
 };
 
 cases["a string spanning lines keeps its newlines"] = function () {
@@ -94,13 +88,13 @@ cases["a regular expression is not code and does not open a block"] = function (
     let mask = masked(source);
     Harness.equal((mask.match(/\{/g) || []).length, 1,
                   "the only brace left is the function's own");
-    Harness.deepEqual(Scan.blocks(source), { 1: [3] }, "so the extent is the whole body");
+    Harness.equal((mask.match(/\}/g) || []).length, 1, "and so is the only closing one");
 };
 
 cases["a slash after a value divides rather than opening a pattern"] = function () {
     let source = "function ratio(a, b) {\n    return a / b / 2;\n}\n";
-    Harness.deepEqual(Scan.blocks(source), { 1: [3] },
-                      "two divisions are not a pattern that swallows the body");
+    Harness.equal(masked(source).slice(-2), "}\n",
+                  "two divisions are not a pattern that swallows the body");
     let after = masked("let x = (a + b) / 2;\nlet y = 3;\n");
     Harness.ok(after.indexOf("let y = 3;") > 0, "and the line after it is still code");
 };
@@ -120,31 +114,6 @@ cases["a line is the line it is on, counting from one"] = function () {
     Harness.equal(Scan.lineAt(text, 4), 3, "and so on");
     Harness.equal(Scan.lineAt(text, 4000), 3,
                   "a position past the end is the last line rather than an error");
-};
-
-cases["every block is recorded by the line it opened on"] = function () {
-    let source = "function outer() {\n" +
-                 "    if (true) {\n" +
-                 "        return 1;\n" +
-                 "    }\n" +
-                 "}\n";
-    Harness.deepEqual(Scan.blocks(source), { 1: [5], 2: [4] },
-                      "the inner block closes before the outer one");
-};
-
-cases["one line can open more than one block"] = function () {
-    /* `.sort((a, b) => {` opens the call and the body as far as this is
-     * concerned, and the coverage report reads the first of them. */
-    let source = "let s = list.sort((a, b) => { return a - b; }).map(x => { return x; });\n";
-    Harness.deepEqual(Scan.blocks(source), { 1: [1, 1] },
-                      "both are recorded against the line, in the order they opened");
-};
-
-cases["an unbalanced brace closes nothing rather than throwing"] = function () {
-    Harness.deepEqual(Scan.blocks("}\n"), {},
-                      "a closing brace with nothing open is ignored");
-    Harness.deepEqual(Scan.blocks("function f() {\n"), {},
-                      "and a block that never closes is not reported as closing");
 };
 
 cases["the applet's own sources balance under the mask"] = function () {

@@ -302,6 +302,18 @@ cases["the command queue stops a command it started while being destroyed"] = fu
     Harness.equal(queue.busy, false, "so teardown leaves nothing outstanding");
 };
 
+cases["without a runner of its own the control runs commands itself"] = function () {
+    /* Every other case hands in a runner. A command that cannot be started
+     * at all is the ordinary machine without ddcutil, and it answers at once,
+     * so the default runner is held without starting anything. */
+    let control = new Ddc.DdcBacklight(null);
+    let answers = [];
+    control._runCommand(["/nonexistent/powertoys-test-ddcutil"],
+                        (output, status) => answers.push([output, status]));
+    Harness.deepEqual(answers, [["", -1]], "a missing program is answered as a failure");
+    control.destroy();
+};
+
 cases["the shared DDC command boundary settles throws and duplicate replies"] = function () {
     let lines = [];
     Log.setSink(line => lines.push(line));

@@ -88,10 +88,10 @@ function lines(entries) {
 /*
  * Which of the unreached developer tools have no business being unreached.
  *
- * The same argument as `unexpected` above, one directory over. Four files
+ * The same argument as `unexpected` above, one directory over. Some files
  * under tools/ are modules the suite loads into its own process - the loader
- * emulation, the tokeniser every coverage figure is worked out with, the
- * mutation plan, and this file - and the rest are programs with a shebang
+ * emulation, the tokeniser, the measurement every coverage figure is worked
+ * out with, the mutation plan, and this file - and the rest are programs with a shebang
  * that a run invokes as processes and that no coverage of the suite could
  * ever reach.
  *
