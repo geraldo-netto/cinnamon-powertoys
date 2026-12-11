@@ -474,13 +474,58 @@ cases["only the top level RAPL domains may be summed"] = function () {
     on("machine", function () {
         let counters = Energy.discoverEnergyCounters();
         Harness.equal(counters.length, 3, "two packages and a sub-domain");
-        Harness.equal(byId(counters, "rapl:intel-rapl:0").topLevel, true, "a package");
-        Harness.equal(byId(counters, "rapl:intel-rapl:1").topLevel, true, "the other package");
-        Harness.equal(byId(counters, "rapl:intel-rapl:0:0").topLevel, false,
+        Harness.equal(byId(counters, "rapl:intel-rapl:0").packageDomain, true, "a package");
+        Harness.equal(byId(counters, "rapl:intel-rapl:1").packageDomain, true, "the other package");
+        Harness.equal(byId(counters, "rapl:intel-rapl:0:0").packageDomain, false,
                       "inside the first package, so adding it would count twice");
         Harness.equal(byId(counters, "rapl:dtpm:0"), null,
                       "a native DTPM power value is not duplicated as an energy meter");
     });
+};
+
+/* A powercap tree of root domains with the given names, each readable. */
+function raplRoots(names) {
+    let files = {};
+    let entries = names.map((name, index) => {
+        let entry = "intel-rapl:" + index;
+        files["/sys/class/powercap/" + entry + "/name"] = name;
+        files["/sys/class/powercap/" + entry + "/energy_uj"] = "1000";
+        return entry;
+    });
+    return Energy.energyCounters(entries, path => path in files ? files[path] : null);
+}
+
+/* What the CPU total comes to when each counter's meter reports `watts`. */
+function cpuTotal(counters, watts) {
+    let meters = counters.map((counter, index) => {
+        let meter = new Energy.EnergyMeter(counter);
+        meter.sample = function () {
+            this.watts = watts[index];
+        };
+        return meter;
+    });
+    let reader = new Sensors.SensorReader(() => null);
+    return reader.powers(() => true, () => null, { meters: meters, powers: [] }).packageWatts;
+}
+
+cases["only CPU package domains add up to the CPU total"] = function () {
+    /*
+     * A root psys meter measures the whole board, CPU included. Being a
+     * numbered root domain made it a package, so its watts were added to the
+     * packages' and the panel's CPU figure was the board plus the CPU.
+     */
+    let both = raplRoots(["package-0", "psys"]);
+    Harness.deepEqual(both.map(counter => counter.packageDomain), [true, false],
+                      "the package is one, the board meter is not");
+    Harness.equal(cpuTotal(both, [10, 30]), 10, "so the total is the package alone");
+
+    let board = raplRoots(["psys"]);
+    Harness.equal(cpuTotal(board, [30]), null, "a board meter alone is no CPU total");
+
+    let sockets = raplRoots(["package-0", "package-1", "psys"]);
+    Harness.deepEqual(sockets.map(counter => counter.packageDomain), [true, true, false],
+                      "every socket is a package");
+    Harness.equal(cpuTotal(sockets, [10, 12, 40]), 22, "and the sockets add up without the board");
 };
 
 cases["a RAPL domain is named after what it measures"] = function () {

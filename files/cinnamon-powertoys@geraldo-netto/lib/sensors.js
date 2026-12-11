@@ -368,9 +368,9 @@ const SensorReader = class SensorReader {
                 shortLabel: meter.label,
                 watts: meter.watts,
             });
-            /* The sub-domains are inside the top level ones, so adding both
-             * would count the same joules twice. */
-            if (meter.topLevel)
+            /* Only CPU sockets: sub-domains are inside them and a board
+             * meter contains them, so adding either counts joules twice. */
+            if (meter.packageDomain)
                 packageWatts = (packageWatts || 0) + meter.watts;
         }
 

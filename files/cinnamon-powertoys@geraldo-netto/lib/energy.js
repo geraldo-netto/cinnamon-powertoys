@@ -104,7 +104,11 @@ function energyCounters(entries, readString, canRead) {
         path: item.energyPath,
         maxRange: readNumber(item.base + "/max_energy_range_uj"),
         domain: item.entry,
-        topLevel: RAPL_PACKAGE_DOMAIN.test(item.entry),
+        /* A root domain named package-N: a CPU socket, which is all the CPU
+         * total may add. Children are inside their package, and psys - also a
+         * numbered root where the firmware has one - measures the whole
+         * board, CPU included; adding either would count the CPU twice. */
+        packageDomain: RAPL_PACKAGE_DOMAIN.test(item.entry) && /^package-\d+$/i.test(item.raw),
     }));
 }
 
@@ -185,8 +189,8 @@ const EnergyMeter = class EnergyMeter {
         this.label = counter.label;
         this.group = counter.group;
         this.domain = counter.domain;
-        /* whether this counter may be added into a whole-package total */
-        this.topLevel = counter.topLevel;
+        /* whether this counter may be added into the CPU package total */
+        this.packageDomain = counter.packageDomain;
         this.watts = null;
         this._lastValue = null;
         this._lastTime = 0;
