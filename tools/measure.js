@@ -1,11 +1,29 @@
 /*
- * What the coverage report measures with, as functions of their input.
+ * What the coverage and mutation gates measure with, as functions of their
+ * input.
  *
- * tools/coverage-report.js is a program no case can load, so everything in it
- * that decides a figure is here instead, where the suite can hold it to
- * fixtures with known answers: where each function is, and which lines are
- * its own.
+ * tools/coverage-report.js and tools/mutate.js are programs no case can load,
+ * so everything in them that decides a figure is here instead, where the suite
+ * can hold it to fixtures with known answers: the threshold each is held to,
+ * where each function is, and which lines are its own. Both read `--min`
+ * through the one parser here; each had written its own as a bare Number(),
+ * which took `--min eighty` for NaN and passed everything against it.
  */
+
+/*
+ * The percentage a gate is held to, from the text after `--min`.
+ *
+ * A threshold that is not a number from 0 to 100 is a mistake in the command,
+ * and refusing it before anything is measured is the only answer that does
+ * not end in a gate comparing every figure with NaN.
+ */
+function minimum(text) {
+    if (text === undefined || text === null)
+        throw new Error("--min needs a percentage");
+    if (!/^\d+(\.\d+)?$/.test(String(text)) || Number(text) > 100)
+        throw new Error("--min needs a percentage from 0 to 100, not \"" + text + "\"");
+    return Number(text);
+}
 
 /* ---------------------------------------------------------------- */
 /* where a function is                                               */

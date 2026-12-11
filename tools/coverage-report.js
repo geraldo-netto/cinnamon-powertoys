@@ -121,13 +121,18 @@ let minimum = 80;
 let quiet = false;
 let directory = null;
 
-for (let i = 0; i < args.length; i++) {
-    if (args[i] === "--min")
-        minimum = Number(args[++i]);
-    else if (args[i] === "--quiet")
-        quiet = true;
-    else
-        directory = args[i];
+try {
+    for (let i = 0; i < args.length; i++) {
+        if (args[i] === "--min")
+            minimum = Measure.minimum(args[++i]);
+        else if (args[i] === "--quiet")
+            quiet = true;
+        else
+            directory = args[i];
+    }
+} catch (error) {
+    printerr(error.message);
+    System.exit(2);
 }
 
 if (!directory) {

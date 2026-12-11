@@ -238,3 +238,54 @@ cases["the report fails a measurement missing an applet module's records"] = fun
                "naming both: " + none.output);
 };
 
+/* ---------------------------------------------------------------- */
+/* the threshold                                                     */
+
+cases["a threshold is a percentage from 0 to 100"] = function () {
+    Harness.equal(Measure.minimum("80"), 80, "a whole percentage");
+    Harness.equal(Measure.minimum("0"), 0, "the bottom of the range");
+    Harness.equal(Measure.minimum("100"), 100, "and the top");
+    Harness.equal(Measure.minimum("62.5"), 62.5, "a fraction of one");
+    for (let [what, text] of [["missing", undefined], ["empty", ""], ["a word", "eighty"],
+                              ["not a number", "NaN"], ["infinite", "Infinity"],
+                              ["negative", "-5"], ["over a hundred", "101"],
+                              ["an exponent", "1e2"], ["a trailing word", "80%"]]) {
+        Harness.throws(() => Measure.minimum(text), "a " + what + " threshold is refused");
+    }
+};
+
+/* Each tool, asked to gate at something that is not a percentage, refuses
+ * before it reads or writes anything: TMPDIR is left as empty as it was, and
+ * the mutation tool in particular never gets as far as copying the tree or
+ * running a suite. */
+function refusedThreshold(tool, argv) {
+    let scratch = GLib.dir_make_tmp("powertoys-min-XXXXXX");
+    try {
+        let environment = GLib.environ_setenv(GLib.get_environ(), "TMPDIR", scratch, true);
+        let [, stdout, stderr, status] = GLib.spawn_sync(scratch,
+            ["cjs", Harness.ROOT + "/tools/" + tool].concat(argv), environment,
+            GLib.SpawnFlags.SEARCH_PATH, null);
+        let decoder = new TextDecoder();
+        let [, left] = GLib.spawn_sync(scratch, ["ls", "-A"], null,
+                                       GLib.SpawnFlags.SEARCH_PATH, null);
+        return { status: status >> 8, left: decoder.decode(left).trim(),
+                 output: decoder.decode(stdout) + decoder.decode(stderr) };
+    } finally {
+        GLib.spawn_sync(null, ["rm", "-rf", scratch], null, GLib.SpawnFlags.SEARCH_PATH, null);
+    }
+}
+
+cases["both gates refuse a threshold that is not a percentage before measuring"] = function () {
+    for (let tool of ["coverage-report.js", "mutate.js"]) {
+        for (let argv of [["--min", "eighty"], ["--min", "150"], ["--min"]]) {
+            let leading = tool === "coverage-report.js" ? ["/nonexistent"] : [];
+            let result = refusedThreshold(tool, leading.concat(argv));
+            let what = tool + " " + argv.join(" ");
+            Harness.equal(result.status, 2, what + " is a usage error: " + result.output);
+            Harness.ok(/--min needs a percentage/.test(result.output),
+                       what + " says what it needs: " + result.output);
+            Harness.equal(result.left, "", what + " made nothing first");
+        }
+    }
+};
+
