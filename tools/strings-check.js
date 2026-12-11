@@ -136,13 +136,15 @@ function unescape(text) {
 
 function templateStrings(path) {
     let lines = read(path).split("\n");
-    let known = {};
+    /* A Set, not a plain object: a msgid can be any sentence, including
+     * "constructor", which every plain object already answers to. */
+    let known = new Set();
     let collecting = false;
     let current = "";
 
     let finish = function () {
         if (collecting && current !== "")
-            known[current] = true;
+            known.add(current);
         collecting = false;
         current = "";
     };
@@ -178,7 +180,7 @@ let checked = 0;
 for (let source of ARGV.slice(1)) {
     for (let request of requestedStrings(source)) {
         checked++;
-        if (!template[request.text]) {
+        if (!template.has(request.text)) {
             missing.push(source + ":" + request.line + ": " +
                          JSON.stringify(request.text));
         }

@@ -124,6 +124,39 @@ cases["the strings check rejects a sentence the template does not carry"] = func
                   "a sentence in the template passes: " + clean.output);
 };
 
+/* The template is looked up by msgid, and a msgid can be any sentence -
+ * including one that names a property every plain object inherits. */
+cases["the strings check does not find inherited names in the template"] = function () {
+    let directory = GLib.dir_make_tmp("powertoys-strings-XXXXXX");
+    try {
+        let names = ["constructor", "toString", "__proto__", "hasOwnProperty"];
+        let source = "const _ = 1;\n" +
+            names.map(name => "let " + name.replace(/_/g, "") + " = _(\"" + name + "\");\n")
+                .join("");
+        GLib.file_set_contents(directory + "/subject.js", source);
+        GLib.file_set_contents(directory + "/empty.pot", 'msgid ""\nmsgstr ""\n');
+        GLib.file_set_contents(directory + "/carrying.pot", 'msgid ""\nmsgstr ""\n\n' +
+            names.map(name => "msgid \"" + name + "\"\nmsgstr \"\"\n").join("\n"));
+        let run = pot => Harness.settle(done => Privileged._spawn(
+            ["cjs", root() + "/tools/strings-check.js", directory + "/" + pot,
+             directory + "/subject.js"],
+            (status, stderr, stdout) => done({ status: status,
+                                               output: (stdout || "") + (stderr || "") })),
+        "the strings check over " + pot);
+        let absent = run("empty.pot");
+        Harness.ok(absent.status !== 0, "an empty template carries none of them");
+        for (let name of names)
+            Harness.ok(absent.output.indexOf(JSON.stringify(name)) >= 0,
+                       name + " is reported missing: " + absent.output);
+        let present = run("carrying.pot");
+        Harness.equal(present.status, 0,
+                      "a template carrying them satisfies them: " + present.output);
+    } finally {
+        GLib.spawn_sync(null, ["rm", "-rf", directory], null,
+                        GLib.SpawnFlags.SEARCH_PATH, null);
+    }
+};
+
 /*
  * The one that had stopped being a gate.
  *
