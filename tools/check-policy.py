@@ -4,9 +4,9 @@
 Well-formedness is the least of it: an action is a grant of root, and the
 things worth failing a build over are the ones that widen that grant quietly.
 So this asserts the shape positively - one action, naming exactly the helper
-the applet runs - and then asserts the negatives: no authentication offered to
-a caller who is not logged in at this machine, and no annotation beyond the
-one that names the executable.
+the applet runs, authorised only by an administrator - and then asserts the
+negatives: no authentication offered to a caller who is not logged in at this
+machine, and no annotation beyond the one that names the executable.
 """
 
 import sys
@@ -14,8 +14,13 @@ import xml.etree.ElementTree as ET
 
 # Every implicit authorization polkit understands. `no` refuses outright;
 # anything else either authenticates the caller or grants without asking.
+# Self-authentication is an authentication, but not the one this action may
+# ask for: it lets any active user run the helper as root with their own
+# password, where README promises that a non-administrator is asked for an
+# administrator's.
 REFUSED = "no"
-AUTHENTICATED = ("auth_admin", "auth_admin_keep", "auth_self", "auth_self_keep")
+ADMINISTRATOR = ("auth_admin", "auth_admin_keep")
+SELF = ("auth_self", "auth_self_keep")
 GRANTED = ("yes",)
 
 # The one annotation this action carries. pkexec's allow_gui is deliberately
@@ -66,7 +71,12 @@ def check_action(action: ET.Element, helper: str) -> list:
     active = text_of(failures, action, defaults, "allow_active")
     if active in GRANTED:
         fail(f"{identifier}: allow_active is {active!r}; a privileged change must authenticate")
-    elif active not in AUTHENTICATED:
+    elif active in SELF:
+        fail(
+            f"{identifier}: allow_active is {active!r}; a privileged change must be "
+            f"authorised by an administrator, not by the caller's own password"
+        )
+    elif active not in ADMINISTRATOR:
         fail(f"{identifier}: allow_active is {active!r}, which is not an authentication")
 
     annotations = {}
