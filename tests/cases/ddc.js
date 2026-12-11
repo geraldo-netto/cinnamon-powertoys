@@ -1293,6 +1293,42 @@ cases["a monitor destroyed with a write held still answers for it"] = function (
     Harness.equal(waiting.length, 0, "with nothing new sent to a monitor that has gone");
 };
 
+cases["a caller that throws on its answer does not strand the write behind it"] = function () {
+    /*
+     * A completion belongs to whoever asked, and a slider that has gone or a
+     * menu refresh that fails is not this monitor's business. The held write
+     * and the idle notification come after the answer, so a throw from it
+     * used to leave the latest value unsent on a bus that had nothing else to
+     * do, and the owner never heard the monitor was free - independently of
+     * whether any widget was involved.
+     */
+    for (let first of ["read", "write"]) {
+        let run = held();
+        let idle = 0;
+        let monitor = new Ddc.DdcMonitor({ number: "1", bus: "/dev/i2c-4", name: "Dell U2415" },
+                                         run, () => idle++);
+        let thrower = () => { throw new Error("the caller has gone"); };
+        if (first === "read")
+            monitor.refresh(thrower);
+        else
+            monitor.setPercentage(30, thrower);
+        let answered = [];
+        monitor.setPercentage(80, () => answered.push(monitor.percentage));
+
+        logging(lines => {
+            run.answer(first === "read" ? "VCP 10 C 40 100\n" : "", 0);
+            Harness.equal(lines.length, 1, "the " + first + " caller's throw is logged");
+        });
+        Harness.equal(run.waiting.length, 1, "the held write went out after the " + first);
+        Harness.ok(run.waiting[0].argv.indexOf("setvcp 10 80") >= 0,
+                   "and it is the value asked for: " + run.waiting[0].argv);
+
+        run.answer("", 0);
+        Harness.deepEqual(answered, [80], "the held write settled");
+        Harness.equal(idle, 1, "and the owner heard the monitor fall idle");
+    }
+};
+
 cases["a read that never answers does not lock the monitor out"] = function () {
     /* runCommand has an eight second timeout behind it, and it answers with a
      * failure rather than not answering, which is what clears the flag. */

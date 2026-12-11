@@ -260,7 +260,7 @@ const DdcMonitor = class DdcMonitor {
              * wakes the monitor, which is what a slider is for. A monitor that
              * really has gone is removed by the next detection.
              */
-            done();
+            this._answer(done);
             this._writeHeld();
             this._notifyIdle();
         }, "read");
@@ -308,9 +308,10 @@ const DdcMonitor = class DdcMonitor {
              * down to know when it has finished, so a callback that never comes
              * is a count that never reaches zero.
              */
-            if (this._held)
-                this._held.done();
+            let replaced = this._held;
             this._held = { value: wanted, done: done };
+            if (replaced)
+                this._answer(replaced.done);
             return;
         }
 
@@ -335,10 +336,28 @@ const DdcMonitor = class DdcMonitor {
                  * a stderr this module silences. */
                 Log.error("ddcutil would not set the brightness of " + this.name +
                           " to " + wanted + "% (exit " + status + ")");
-            done();
+            this._answer(done);
             this._writeHeld();
             this._notifyIdle();
         }, "write");
+    }
+
+    /*
+     * One caller's answer, and nothing more.
+     *
+     * What this monitor still has to do once a command is over - the write
+     * held behind it, telling the owner the bus is free - comes after the
+     * answer, and a caller that throws from it is a slider that has gone or a
+     * refresh that failed, which is not this monitor's business. Letting the
+     * throw through left the latest value unsent on an idle bus and the owner
+     * never hearing that it was idle.
+     */
+    _answer(done) {
+        try {
+            done();
+        } catch (error) {
+            Log.error("a DDC caller failed on its answer: " + error);
+        }
     }
 
     /* Whatever was asked for while the bus was busy, now that it is not.
@@ -382,7 +401,7 @@ const DdcMonitor = class DdcMonitor {
         let held = this._held;
         this._held = null;
         if (held)
-            held.done();
+            this._answer(held.done);
     }
 };
 
