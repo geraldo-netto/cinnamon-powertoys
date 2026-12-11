@@ -177,7 +177,7 @@ cases["the write this applet makes reaches a real daemon"] = function () {
 
         let active = client.active;
         let failure = Harness.settle(done => Profiles.systemBus().setProperty(
-            client.busName, client.busPath, "ActiveProfile", active, done),
+            client.busName, client.busPath, "ActiveProfile", active, null, done),
             "a write of the profile already in force");
         Harness.equal(failure, null, "the daemon took it, and said so by saying nothing");
         Harness.equal(client.active, active, "and the machine is where it was found");
@@ -197,7 +197,7 @@ cases["a write to a daemon that is not there comes back as a refusal"] = functio
 
     let failure = Harness.settle(done => Profiles.systemBus().setProperty(
         "org.freedesktop.UPower.PowerProfiles.NotHere", "/nothing/here",
-        "ActiveProfile", "balanced", done), "a write to a name nobody owns");
+        "ActiveProfile", "balanced", null, done), "a write to a name nobody owns");
 
     Harness.ok(failure, "an error, rather than a write that quietly went nowhere");
     Harness.ok(String(failure.message || failure).length > 0,

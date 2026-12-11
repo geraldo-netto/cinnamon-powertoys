@@ -197,12 +197,6 @@ function systemBus(gio) {
             return Bus.cancellable(gio);
         },
         setProperty: function (name, path, property, value, cancellable, onDone) {
-            /* Keep the direct helper useful to callers that do not need
-             * cancellation, including older integrations. */
-            if (typeof cancellable === "function") {
-                onDone = cancellable;
-                cancellable = null;
-            }
             let target = new GLib.Variant("(ssv)",
                                           [name, property, new GLib.Variant("s", value)]);
             gio.DBus.system.call(name, path, "org.freedesktop.DBus.Properties", "Set", target,
