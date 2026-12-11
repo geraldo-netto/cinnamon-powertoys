@@ -88,6 +88,24 @@ cases["teardown cancels an owner watch retry"] = function () {
     Harness.deepEqual(clock.removed, [1], "the owned timer is released once");
 };
 
+cases["stopping twice releases once and a release that throws still stops"] = function () {
+    let releases = 0;
+    let watch = new OwnerWatch.ResilientOwnerWatch({
+        install: () => 9,
+        release: () => {
+            releases++;
+            throw new Error("already gone");
+        },
+        timers: timers(),
+    });
+    Harness.equal(watch.start(), true, "the watch is installed");
+    watch.stop();
+    Harness.equal(watch.active, false, "a release that throws still leaves the watch stopped");
+    watch.stop();
+    Harness.equal(releases, 1, "a second stop releases nothing");
+    Harness.equal(watch.start(), false, "and a stopped watch does not come back");
+};
+
 cases["the default GLib retry timer is owned and cannot be duplicated"] = function () {
     let watch = new OwnerWatch.ResilientOwnerWatch({
         install: () => { throw new Error("offline"); },

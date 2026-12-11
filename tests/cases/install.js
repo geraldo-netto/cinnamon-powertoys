@@ -31,7 +31,8 @@ function scratch(options, body) {
     let target = parent + "/" + UUID;
     GLib.mkdir_with_parents(applet, 0o755);
     GLib.mkdir_with_parents(tools, 0o755);
-    GLib.mkdir_with_parents(options.firstInstall ? parent : target, 0o755);
+    let checkout = directory + "/checkout";
+    GLib.mkdir_with_parents(options.firstInstall || options.symlinked ? parent : target, 0o755);
     try {
         GLib.file_set_contents(source + "/install.sh",
                                Harness.readFile(Harness.testsDir() + "/../install.sh"));
@@ -72,6 +73,13 @@ function scratch(options, body) {
             GLib.mkdir_with_parents(applet + "/ui", 0o755);
         }
 
+        /* A development install: the live applet is a link to a checkout. */
+        if (options.symlinked) {
+            GLib.mkdir_with_parents(checkout, 0o755);
+            GLib.spawn_sync(null, ["ln", "-s", checkout, target], null,
+                            GLib.SpawnFlags.SEARCH_PATH, null);
+            options.checkout = checkout;
+        }
         if (!options.firstInstall) {
             GLib.file_set_contents(target + "/marker", "old\n");
             GLib.file_set_contents(target + "/stylesheet.css", "old css\n");
@@ -102,8 +110,8 @@ function scratch(options, body) {
 
         let path = GLib.getenv("PATH") || "/usr/bin:/bin";
         if (options.rmdirStatus || options.signalPublish || options.failedReload ||
-                options.mismatchedReload || options.evalRefused ||
-                options.runningQueryFailure ||
+                options.mismatchedReload || options.evalRefused || options.symlinked ||
+                options.runningQueryFailure || options.interruptAt ||
                 options.uninstallRuntime || options.uninstallQueryFailure ||
                 options.uninstallThemeFailure) {
             let bin = directory + "/bin";
@@ -146,17 +154,46 @@ function scratch(options, body) {
                 GLib.chmod(bin + "/gdbus", 0o700);
                 options.themeState = themeState;
             }
-            /* A stock session: org.Cinnamon.Eval is refused because the
-             * development-tools key is off, and answers so with a complete
-             * (false, '') reply. Everything Eval-free still works. */
+            /* A session that refuses org.Cinnamon.Eval, answering with a
+             * complete (false, '') reply. Everything Eval-free still works:
+             * membership, and the XletAddedComplete report a watcher sees
+             * after each reload - `loadReports[n]` for the n-th reload, true
+             * unless a case says otherwise, `reportDelay` seconds after it. */
             if (options.evalRefused) {
                 let state = directory + "/reload-count";
+                let reports = options.loadReports || [];
                 GLib.file_set_contents(state, "0\n");
                 GLib.file_set_contents(bin + "/gdbus",
                     "#!/bin/sh\n" +
                     "case \"$*\" in\n" +
+                    "  monitor*)\n" +
+                    (options.watchUnavailable ? "    exit 1;;\n" :
+                        "    echo 'Monitoring signals on object /org/Cinnamon owned by org.Cinnamon'\n" +
+                        "    echo 'The name org.Cinnamon is owned by :1.7'\n" +
+                        "    seen=$(cat '" + state + "')\n" +
+                        "    while :; do\n" +
+                        "      count=$(cat '" + state + "')\n" +
+                        "      if [ \"$count\" != \"$seen\" ]; then\n" +
+                        "        seen=$count\n" +
+                        "        case \"$count\" in\n" +
+                        reports.map((report, index) =>
+                            "          " + (index + 1) + ") result=" + report + ";;\n").join("") +
+                        "          *) result=true;;\n" +
+                        "        esac\n" +
+                        "        sleep " + (options.reportDelay || 0) + "\n" +
+                        "        echo \"/org/Cinnamon: org.Cinnamon.XletAddedComplete ($result, '" +
+                            UUID + "')\"\n" +
+                        "        touch '" + state + ".reported'\n" +
+                        "      fi\n" +
+                        "      sleep 0.02\n" +
+                        "    done;;\n") +
                     "  *GetRunningXletUUIDs*)\n" +
-                    (options.reloadLosesApplet
+                    (options.absentUntilReported
+                        ? "    count=$(cat '" + state + "')\n" +
+                          "    if [ \"$count\" = 0 ] || [ -f '" + state + ".reported' ]; then\n" +
+                          "      echo \"(['" + UUID + "'],)\"; else echo '(@as [],)'; fi;;\n"
+                        : "") +
+                    (options.absentUntilReported ? "" : options.reloadLosesApplet
                         ? "    count=$(cat '" + state + "')\n" +
                           "    if [ \"$count\" = 0 ]; then echo \"(['" + UUID + "'],)\";\n" +
                           "    else echo '(@as [],)'; fi;;\n"
@@ -165,10 +202,74 @@ function scratch(options, body) {
                     "    count=$(cat '" + state + "')\n" +
                     "    echo $((count + 1)) > '" + state + "';;\n" +
                     "  *Eval*)\n" +
-                    "    echo \"(false, '')\";;\n" +
+                    "    echo \"" + (options.evalException ? "(false, '{}')" : "(false, '')") +
+                    "\";;\n" +
                     "esac\n");
                 GLib.chmod(bin + "/gdbus", 0o700);
                 options.reloadState = state;
+            }
+            /* Cinnamon reports the directory it found the applet in, which
+             * is the link itself while the target is one. `failedReloads`
+             * reloads in a row leave no instance behind. */
+            if (options.symlinked) {
+                let reloads = directory + "/reloads";
+                GLib.file_set_contents(reloads, "0\n");
+                GLib.file_set_contents(bin + "/gdbus",
+                    "#!/bin/sh\n" +
+                    "case \"$*\" in\n" +
+                    "  *GetRunningXletUUIDs*)\n" +
+                    "    echo \"(['" + UUID + "'],)\";;\n" +
+                    "  *ReloadXlet*)\n" +
+                    "    echo $(($(cat '" + reloads + "') + 1)) > '" + reloads + "';;\n" +
+                    "  *_changeTheme*)\n" +
+                    "    echo \"(true, '')\";;\n" +
+                    "  *Eval*)\n" +
+                    "    count=$(cat '" + reloads + "')\n" +
+                    "    if [ \"$count\" -ge 1 ] && [ \"$count\" -le " +
+                        (options.failedReloads || 0) + " ]; then\n" +
+                    "      echo \"(true, 'null')\"\n" +
+                    "    else echo \"(true, '\\\"" + target + "\\\"')\"; fi;;\n" +
+                    "esac\n");
+                GLib.chmod(bin + "/gdbus", 0o700);
+                options.reloads = reloads;
+            }
+            /* A live session that loads whatever is at the target when asked
+             * to reload, recording which generation that was, and an
+             * interruption delivered to the installer right after the first
+             * theme reload or applet reload it asks for. */
+            if (options.interruptAt) {
+                let reloads = directory + "/reloads";
+                let themes = directory + "/themes";
+                let loaded = directory + "/loaded";
+                GLib.file_set_contents(reloads, "0\n");
+                GLib.file_set_contents(themes, "0\n");
+                GLib.file_set_contents(loaded, "old\n");
+                let interrupt = what =>
+                    (options.interruptAt === what
+                        ? "    [ \"$count\" = 1 ] && kill -TERM \"$PPID\"\n" : "");
+                GLib.file_set_contents(bin + "/gdbus",
+                    "#!/bin/sh\n" +
+                    "case \"$*\" in\n" +
+                    "  *GetRunningXletUUIDs*)\n" +
+                    "    echo \"(['" + UUID + "'],)\";;\n" +
+                    "  *ReloadXlet*)\n" +
+                    "    count=$(($(cat '" + reloads + "') + 1)); echo $count > '" + reloads + "'\n" +
+                    "    if [ -f '" + target + "/marker' ]; then echo old > '" + loaded + "';\n" +
+                    "    else echo new > '" + loaded + "'; fi\n" +
+                    interrupt("reload") +
+                    "    :;;\n" +
+                    "  *_changeTheme*)\n" +
+                    "    count=$(($(cat '" + themes + "') + 1)); echo $count > '" + themes + "'\n" +
+                    "    echo \"(true, '')\"\n" +
+                    interrupt("theme") +
+                    "    :;;\n" +
+                    "  *Eval*)\n" +
+                    "    echo \"(true, '\\\"" + target + "\\\"')\";;\n" +
+                    "esac\n");
+                GLib.chmod(bin + "/gdbus", 0o700);
+                options.reloads = reloads;
+                options.themes = themes;
+                options.loaded = loaded;
             }
             if (options.runningQueryFailure) {
                 GLib.file_set_contents(bin + "/gdbus", "#!/bin/sh\nexit 23\n");
@@ -183,7 +284,9 @@ function scratch(options, body) {
                 GLib.file_set_contents(bin + "/gsettings",
                     "#!/bin/sh\n" +
                     "if [ \"$1\" = get ]; then\n" +
-                    "  echo \"['panel1:left:0:" + UUID + ":7', 'panel1:right:0:menu@cinnamon.org:8']\"\n" +
+                    "  echo \"" + (options.enabledApplets ||
+                        "['panel1:left:0:" + UUID + ":7', 'panel1:right:0:menu@cinnamon.org:8']") +
+                    "\"\n" +
                     "else printf '%s' \"$4\" > '" + settings + "'; touch '" + disabled + "'; fi\n");
                 GLib.chmod(bin + "/gsettings", 0o700);
                 GLib.file_set_contents(bin + "/gdbus",
@@ -202,7 +305,8 @@ function scratch(options, body) {
                     (options.uninstallNotRunning ?
                         "    echo '(@as [],)' ;;\n" :
                         "    if [ -f '" + disabled + "' ]; then echo '(@as [],)';\n" +
-                        "    else echo \"(['" + UUID + "'],)\"; fi;;\n") +
+                        "    else echo \"(['" + (options.runningUuid || UUID) +
+                        "'],)\"; fi;;\n") +
                     "esac\n");
                 GLib.chmod(bin + "/gdbus", 0o700);
                 options.enabledState = settings;
@@ -353,6 +457,10 @@ cases["running xlet membership compares decoded array elements"] = function () {
                       "the exact array member is a match");
         Harness.equal(query("(@as [],)").status, 1,
                       "the annotated empty GVariant is a valid absent answer");
+        Harness.equal(query("(['menu@cinnamon.org', '!" + UUID + "'],)").status, 0,
+                      "a force-enabled definition is the same applet");
+        Harness.equal(query("(['!prefix-" + UUID + "', '" + UUID + "-fork'],)").status, 1,
+                      "a similarly named applet, marked or not, is not");
         Harness.equal(query("not a variant").status, 2,
                       "malformed serialized state is an observation failure");
     } finally {
@@ -394,12 +502,44 @@ cases["live xlet paths require an instantiated applet answer"] = function () {
                       absent.stdout + " " + absent.stderr);
         Harness.equal(query("(true, '42')").status, 2,
                       "a non-path Eval result is an observation failure");
-        Harness.equal(query("(false, '\"failed\"')").status, 3,
-                      "a refusal cannot prove a live instance, but is a complete answer");
         Harness.equal(query("(false, '')").status, 3,
-                      "which is exactly what a session with development-tools off replies");
+                      "an empty refusal cannot prove a live instance, but is a complete answer");
+        Harness.equal(query("(false, '{}')").status, 2,
+                      "an exception Cinnamon serialized is an observation failure");
+        Harness.equal(query("(false, '\"failed\"')").status, 2,
+                      "whatever it serialized");
         Harness.equal(query("nonsense").status, 2,
                       "an unparseable reply remains an observation failure");
+    } finally {
+        GLib.spawn_sync(null, ["rm", "-rf", directory], null,
+                        GLib.SpawnFlags.SEARCH_PATH, null);
+    }
+};
+
+cases["a load report is read for this applet, marked or not"] = function () {
+    let directory = GLib.dir_make_tmp("powertoys-load-report-XXXXXX");
+    try {
+        let tool = Harness.testsDir() + "/../tools/cinnamon-xlets.sh";
+        let watch = directory + "/watch";
+        function result(lines) {
+            GLib.file_set_contents(watch, lines.join("\n") + "\n");
+            return Harness.settle(done => Privileged._spawn(
+                ["sh", "-c", '. "$1"; cinnamon_xlet_load_result "$2" "$3"',
+                 "load-report", tool, watch, UUID],
+                status => done(status)), "the load report");
+        }
+        let header = ["Monitoring signals on object /org/Cinnamon owned by org.Cinnamon",
+                      "The name org.Cinnamon is owned by :1.7"];
+        let report = (success, uuid) =>
+            "/org/Cinnamon: org.Cinnamon.XletAddedComplete (" + success + ", '" + uuid + "')";
+        Harness.equal(result(header), 3, "no report yet is its own answer");
+        Harness.equal(result(header.concat([report("true", UUID)])), 0, "a completed load");
+        Harness.equal(result(header.concat([report("false", "!" + UUID)])), 1,
+                      "a failed load of the force-enabled spelling");
+        Harness.equal(result(header.concat([report("true", "prefix-" + UUID)])), 3,
+                      "another applet's report is not this one's");
+        Harness.equal(result(header.concat([report("false", UUID), report("true", UUID)])), 0,
+                      "the latest report is the one that counts");
     } finally {
         GLib.spawn_sync(null, ["rm", "-rf", directory], null,
                         GLib.SpawnFlags.SEARCH_PATH, null);
@@ -553,6 +693,72 @@ cases["a failed live reload restores and reactivates the previous applet"] = fun
     });
 };
 
+/* Activation is registered for rollback before it starts: an interruption
+ * after Cinnamon has loaded the new generation has to put the runtime back
+ * with the files, not leave it running files that were rolled back under it. */
+cases["an upgrade interrupted after the reload restores the runtime too"] = function () {
+    let options = { interruptAt: "reload" };
+    scratch(options, tree => {
+        let outcome = install(tree, true);
+        Harness.ok(outcome.status !== 0, "the interruption fails the upgrade");
+        Harness.equal(read(tree.target + "/marker"), "old", "the prior tree is on disk");
+        Harness.equal(read(options.loaded), "old",
+                      "and it is the generation Cinnamon runs: " + outcome.stderr);
+        Harness.equal(read(options.reloads), "2", "the previous applet was reloaded");
+        Harness.equal(read(options.themes), "2",
+                      "and the theme reloaded over the restored stylesheet");
+        Harness.ok(outcome.stderr.indexOf("Restored and reloaded") >= 0,
+                   "the restoration is reported: " + outcome.stderr);
+        Harness.deepEqual(temporaryEntries(tree), [], "the rollback left no private trees");
+    });
+};
+
+cases["an upgrade interrupted during the theme reload restores the theme"] = function () {
+    let options = { interruptAt: "theme" };
+    scratch(options, tree => {
+        let outcome = install(tree, true);
+        Harness.ok(outcome.status !== 0, "the interruption fails the upgrade");
+        Harness.equal(read(tree.target + "/marker"), "old", "the prior tree is on disk");
+        Harness.equal(read(options.themes), "2",
+                      "the theme was reloaded again over the restored stylesheet");
+        Harness.equal(read(options.loaded), "old", "Cinnamon runs the previous applet");
+    });
+};
+
+/* The replacement is verified against where it was published, the rollback
+ * against where the previous applet lived: with a linked development install
+ * those are two different directories. */
+cases["a linked applet is upgraded and verified at its new directory"] = function () {
+    let options = { symlinked: true };
+    scratch(options, tree => {
+        let outcome = install(tree, true);
+        Harness.equal(outcome.status, 0,
+                      "the replacement loaded from its own directory is accepted: " +
+                      outcome.stderr);
+        Harness.equal(GLib.file_test(tree.target, GLib.FileTest.IS_SYMLINK), false,
+                      "the link was replaced by the published directory");
+        Harness.equal(read(tree.target + "/applet.js"), "new applet.js", "with the new applet");
+        Harness.equal(outcome.stdout.indexOf("could not be checked"), -1,
+                      "and its source was verified");
+        Harness.equal(read(options.checkout + "/marker"), "old",
+                      "the checkout the link pointed at is untouched");
+        Harness.equal(read(options.reloads), "1", "one reload was enough");
+    });
+};
+
+cases["a linked applet's rollback is verified at the checkout"] = function () {
+    let options = { symlinked: true, failedReloads: 1 };
+    scratch(options, tree => {
+        let outcome = install(tree, true);
+        Harness.ok(outcome.status !== 0, "the replacement that did not start fails");
+        Harness.equal(GLib.file_test(tree.target, GLib.FileTest.IS_SYMLINK), true,
+                      "the link is restored");
+        Harness.equal(read(tree.target + "/marker"), "old", "to the checkout");
+        Harness.ok(outcome.stderr.indexOf("Restored and reloaded") >= 0,
+                   "and the reloaded previous applet is verified there: " + outcome.stderr);
+    });
+};
+
 cases["a reload from another source restores the previous applet"] = function () {
     let options = { mismatchedReload: true };
     scratch(options, tree => {
@@ -579,6 +785,32 @@ cases["a live uninstall disables the applet before deleting it"] = function () {
         Harness.ok(enabled.indexOf("menu@cinnamon.org") >= 0, "other applets were preserved");
         Harness.equal(read(options.uninstallThemeState), "1",
                       "the committed removal reloads the retained stylesheet once");
+    });
+};
+
+cases["a live uninstall removes a force-enabled panel entry"] = function () {
+    /* Cinnamon spells an applet enabled regardless of its version check as
+     * `!UUID`, both in enabled-applets and in GetRunningXletUUIDs. */
+    let options = {
+        uninstallRuntime: true,
+        runningUuid: "!" + UUID,
+        enabledApplets: "['panel1:left:0:!" + UUID + ":7', " +
+            "'panel1:left:1:" + UUID + ":9', " +
+            "'panel1:right:0:!prefix-" + UUID + ":8', " +
+            "'panel1:right:1:" + UUID + "-fork:10']",
+    };
+    scratch(options, tree => {
+        let outcome = uninstall(tree, true);
+        Harness.equal(outcome.status, 0, "the coordinated uninstall completed: " + outcome.stderr);
+        Harness.equal(GLib.file_test(tree.target, GLib.FileTest.EXISTS), false,
+                      "the source was removed after the marked instance unloaded");
+        let enabled = read(options.enabledState);
+        Harness.equal(enabled.indexOf(":!" + UUID + ":"), -1, "the marked entry was removed");
+        Harness.equal(enabled.indexOf(":" + UUID + ":"), -1, "and the unmarked one");
+        Harness.ok(enabled.indexOf("!prefix-" + UUID) >= 0,
+                   "a marked applet with a similar name was kept: " + enabled);
+        Harness.ok(enabled.indexOf(UUID + "-fork") >= 0,
+                   "and so was an unmarked one: " + enabled);
     });
 };
 
@@ -649,10 +881,10 @@ cases["a failed uninstall restores assets before the panel setting"] = function 
     });
 };
 
-/* org.Cinnamon.Eval is refused unless the development-tools gsettings key is
- * on, which it is not on a stock session. Reading a live applet's source
+/* A session can refuse org.Cinnamon.Eval. Reading a live applet's source
  * directory is the only thing that needs it, so a refusal must cost the
- * verification and nothing else. It used to cost the whole upgrade. */
+ * verification of the source and nothing else. It used to cost the whole
+ * upgrade. */
 cases["an upgrade completes on a session that refuses Eval"] = function () {
     let options = { evalRefused: true, translationMutation: true };
     scratch(options, tree => {
@@ -674,9 +906,11 @@ cases["a refused Eval says the source could not be checked"] = function () {
     scratch({ evalRefused: true }, tree => {
         let outcome = install(tree, true);
         Harness.equal(outcome.status, 0, "the upgrade succeeded");
-        Harness.ok(outcome.stdout.indexOf("development-tools") >= 0,
+        Harness.ok(outcome.stdout.indexOf("could not be checked") >= 0,
                    "the unverified source is stated rather than silently assumed: " +
                    outcome.stdout);
+        Harness.equal(outcome.stdout.indexOf("development-tools"), -1,
+                      "without blaming a setting the Eval handler does not read");
         Harness.ok(outcome.stdout.indexOf("Reloaded the running applet") >= 0,
                    "alongside what did happen: " + outcome.stdout);
     });
@@ -690,6 +924,54 @@ cases["a refused Eval still requires the applet to be loaded"] = function () {
         Harness.equal(read(tree.target + "/marker"), "old", "the prior tree was restored");
         Harness.equal(read(tree.target + "/applet.js"), null,
                       "the replacement that did not start was removed");
+    });
+};
+
+cases["a refused Eval waits through an absent applet for its load report"] = function () {
+    /* While the reload runs Cinnamon lists no instance; that absence is a
+     * valid answer to wait through, not a reason to roll back. */
+    scratch({ evalRefused: true, reportDelay: 0.5, absentUntilReported: true }, tree => {
+        let outcome = install(tree, true);
+        Harness.equal(outcome.status, 0,
+                      "a report arriving after the first look still counts: " + outcome.stderr);
+        Harness.equal(read(tree.target + "/applet.js"), "new applet.js",
+                      "the replacement stayed published");
+    });
+};
+
+cases["a failed initialization of an enabled applet is not a running one"] = function () {
+    /* Cinnamon still lists the enabled definition, with its applet null. */
+    scratch({ evalRefused: true, loadReports: ["false", "true"] }, tree => {
+        let outcome = install(tree, true);
+        Harness.ok(outcome.status !== 0, "the failed load fails the upgrade");
+        Harness.ok(outcome.stderr.indexOf("the replacement did not start") >= 0,
+                   "and is reported as not started: " + outcome.stderr);
+        Harness.equal(read(tree.target + "/marker"), "old", "the prior tree was restored");
+        Harness.ok(outcome.stderr.indexOf("Restored and reloaded") >= 0,
+                   "and reloaded, which Cinnamon reported as complete: " + outcome.stderr);
+        Harness.equal(outcome.stdout.indexOf("Reloaded the running applet"), -1,
+                      "nothing claims the replacement is running");
+    });
+};
+
+cases["a refused Eval with no load report is not observed"] = function () {
+    scratch({ evalRefused: true, watchUnavailable: true }, tree => {
+        let outcome = install(tree, true);
+        Harness.ok(outcome.status !== 0, "an unobservable reload fails the upgrade");
+        Harness.ok(outcome.stderr.indexOf("could not verify that the replacement started") >= 0,
+                   "and says it could not verify, not that it failed: " + outcome.stderr);
+        Harness.equal(read(tree.target + "/marker"), "old", "the prior tree was restored");
+    });
+};
+
+cases["an Eval exception is not a refusal"] = function () {
+    scratch({ evalRefused: true, evalException: true }, tree => {
+        let outcome = install(tree, true);
+        Harness.ok(outcome.status !== 0,
+                   "an exception is not downgraded to membership-only confirmation");
+        Harness.ok(outcome.stderr.indexOf("could not verify that the replacement started") >= 0,
+                   "it stays an observation error: " + outcome.stderr);
+        Harness.equal(read(tree.target + "/marker"), "old", "the prior tree was restored");
     });
 };
 
@@ -746,5 +1028,195 @@ cases["a staged uninstall says nothing about the running system"] = function () 
         Harness.equal(outcome.status, 0, "the staged uninstall completed: " + outcome.stderr);
         Harness.equal(outcome.stdout.indexOf("uninstall-policy"), -1,
                       "a staged removal reports nothing about this machine");
+    });
+};
+
+/* A source tree carrying the real installer, uninstaller and every tool they
+ * call - the translation publisher included, which takes the installer's
+ * deployment lock over rather than its own - and a minimal applet. */
+function realTree(body) {
+    let directory = GLib.dir_make_tmp("powertoys-real-tools-XXXXXX");
+    try {
+        let source = directory + "/source";
+        let applet = source + "/files/" + UUID;
+        let root = Harness.testsDir() + "/..";
+        GLib.mkdir_with_parents(applet + "/lib", 0o755);
+        GLib.mkdir_with_parents(applet + "/ui", 0o755);
+        GLib.mkdir_with_parents(applet + "/po", 0o755);
+        GLib.mkdir_with_parents(source + "/tools", 0o755);
+        for (let name of ["applet.js", "metadata.json", "settings-schema.json",
+                          "powertoys-helper"])
+            GLib.file_set_contents(applet + "/" + name, "new " + name + "\n");
+        GLib.file_set_contents(source + "/install.sh", Harness.readFile(root + "/install.sh"));
+        GLib.chmod(source + "/install.sh", 0o700);
+        for (let name of ["uninstall.sh", "deployment-lock.sh", "cinnamon-xlets.sh",
+                          "install-translations.sh"]) {
+            GLib.file_set_contents(source + "/tools/" + name,
+                                   Harness.readFile(root + "/tools/" + name));
+            GLib.chmod(source + "/tools/" + name, 0o700);
+        }
+        return body({ directory: directory, source: source, stage: directory + "/stage" });
+    } finally {
+        GLib.spawn_sync(null, ["rm", "-rf", directory], null,
+                        GLib.SpawnFlags.SEARCH_PATH, null);
+    }
+}
+
+function stagedRun(tree, script, prefix, environment) {
+    return Harness.settle(done => Privileged._spawn(
+        ["env", "DESTDIR=" + tree.stage, "PREFIX=" + prefix].concat(environment || [],
+            ["sh", tree.source + "/" + script]),
+        (status, stderr, stdout) => done({ status: status, stderr: stderr,
+                                           stdout: stdout || "" })),
+    "the staged " + script);
+}
+
+cases["an equivalent prefix spelling is the same deployment target"] = function () {
+    realTree(tree => {
+        let target = tree.stage + "/share/cinnamon/applets/" + UUID;
+        for (let prefix of ["/share/", "/share//", "/./share"]) {
+            let installed = stagedRun(tree, "install.sh", prefix);
+            Harness.equal(installed.status, 0,
+                          "a staged install with PREFIX=" + prefix + " completes: " +
+                          installed.stderr);
+            Harness.equal(read(target + "/applet.js"), "new applet.js",
+                          "and publishes the applet");
+            let removed = stagedRun(tree, "tools/uninstall.sh", prefix);
+            Harness.equal(removed.status, 0,
+                          "a staged uninstall with PREFIX=" + prefix + " completes: " +
+                          removed.stderr);
+            Harness.equal(GLib.file_test(target, GLib.FileTest.EXISTS), false,
+                          "and removes it");
+        }
+    });
+};
+
+/* The inherited lock is the descriptor, not the name in the environment: it
+ * has to be a lock on this target's own lock file, whatever the spelling. */
+function inheritedLock(script, target, holderTarget) {
+    let tool = Harness.testsDir() + "/../tools/deployment-lock.sh";
+    return Harness.settle(done => Privileged._spawn(
+        ["sh", "-c", script, "inherited-lock", tool, target, holderTarget || target],
+        (status, stderr, stdout) => done({ status: status, stderr: stderr,
+                                           stdout: (stdout || "").trim() })),
+    "an inherited deployment lock");
+}
+
+cases["an inherited lock on the same target is accepted under any spelling"] = function () {
+    let directory = GLib.dir_make_tmp("powertoys-inherited-lock-XXXXXX");
+    try {
+        let target = directory + "/share/cinnamon/applets/" + UUID;
+        let outcome = inheritedLock(
+            "set -eu; . \"$1\"; acquire_deployment_lock \"$2\"\n" +
+            "sh -c '. \"$1\"; acquire_deployment_lock \"$2\" && echo accepted' child \"$1\" \"$3\"",
+            target, directory + "/share//cinnamon/./applets/" + UUID);
+        Harness.equal(outcome.status, 0, "the child reuses the parent's lock: " + outcome.stderr);
+        Harness.equal(outcome.stdout, "accepted", "under an equivalent spelling");
+    } finally {
+        GLib.spawn_sync(null, ["rm", "-rf", directory], null,
+                        GLib.SpawnFlags.SEARCH_PATH, null);
+    }
+};
+
+cases["an inherited lock on another target is refused"] = function () {
+    let directory = GLib.dir_make_tmp("powertoys-inherited-lock-XXXXXX");
+    try {
+        let target = directory + "/share/cinnamon/applets/" + UUID;
+        let other = directory + "/other/cinnamon/applets/" + UUID;
+        /* Whatever the environment claims, fd 9 is a lock on another file. */
+        let outcome = inheritedLock(
+            "set -eu; . \"$1\"; acquire_deployment_lock \"$3\"\n" +
+            "POWERTOYS_DEPLOYMENT_LOCK_HELD=\"$2\" sh -c " +
+            "'. \"$1\"; acquire_deployment_lock \"$2\" && echo accepted' child \"$1\" \"$2\"",
+            target, other);
+        Harness.ok(outcome.status !== 0, "a lock on another target does not cover this one");
+        Harness.equal(outcome.stdout, "", "and nothing was accepted");
+        Harness.ok(outcome.stderr.indexOf("deployment lock") >= 0,
+                   "the refusal is explained: " + outcome.stderr);
+    } finally {
+        GLib.spawn_sync(null, ["rm", "-rf", directory], null,
+                        GLib.SpawnFlags.SEARCH_PATH, null);
+    }
+};
+
+cases["a claimed lock that another process holds is refused"] = function () {
+    let directory = GLib.dir_make_tmp("powertoys-inherited-lock-XXXXXX");
+    try {
+        let target = directory + "/share/cinnamon/applets/" + UUID;
+        let ready = directory + "/ready";
+        /* The right file on fd 9, but a separate open of it: the lock is the
+         * holder's, and this process only claims it. */
+        let outcome = inheritedLock(
+            "set -eu; . \"$1\"\n" +
+            "( acquire_deployment_lock \"$2\"; : > '" + ready + "'; sleep 1 ) &\n" +
+            "while [ ! -f '" + ready + "' ]; do sleep 0.01; done\n" +
+            "lock=$(dirname \"$2\")/.$(basename \"$2\").deployment.lock\n" +
+            "POWERTOYS_DEPLOYMENT_LOCK_HELD=\"$2\" sh -c " +
+            "'. \"$1\"; acquire_deployment_lock \"$2\" && echo accepted' child \"$1\" \"$2\" " +
+            "9>>\"$lock\" || status=$?\n" +
+            "wait\n" +
+            "exit \"${status:-0}\"",
+            target);
+        Harness.ok(outcome.status !== 0, "the holder's exclusion stands");
+        Harness.equal(outcome.stdout, "", "and nothing was accepted");
+    } finally {
+        GLib.spawn_sync(null, ["rm", "-rf", directory], null,
+                        GLib.SpawnFlags.SEARCH_PATH, null);
+    }
+};
+
+cases["a staged lifecycle leaves no deployment state and nothing else changed"] = function () {
+    realTree(tree => {
+        let parent = tree.stage + "/share/cinnamon/applets";
+        let lock = parent + "/." + UUID + ".deployment.lock";
+        let neighbour = parent + "/other@example/applet.js";
+        let domain = tree.stage + "/share/locale/fr/LC_MESSAGES/other.mo";
+        GLib.mkdir_with_parents(GLib.path_get_dirname(neighbour), 0o755);
+        GLib.mkdir_with_parents(GLib.path_get_dirname(domain), 0o755);
+        GLib.file_set_contents(neighbour, "another applet\n");
+        GLib.file_set_contents(domain, "another domain\n");
+
+        let installed = stagedRun(tree, "install.sh", "/share");
+        Harness.equal(installed.status, 0, "the staged install completes: " + installed.stderr);
+        Harness.equal(GLib.file_test(lock, GLib.FileTest.EXISTS), false,
+                      "the install left no lock in the payload");
+        let removed = stagedRun(tree, "tools/uninstall.sh", "/share");
+        Harness.equal(removed.status, 0, "the staged uninstall completes: " + removed.stderr);
+        Harness.equal(GLib.file_test(parent + "/" + UUID, GLib.FileTest.EXISTS), false,
+                      "the applet is removed");
+        Harness.equal(GLib.file_test(lock, GLib.FileTest.EXISTS), false,
+                      "and the uninstall left no lock either");
+        Harness.equal(read(neighbour), "another applet", "another applet is untouched");
+        Harness.equal(read(domain), "another domain", "and so is another domain's catalogue");
+    });
+};
+
+cases["a staged uninstall leaves a concurrent holder's lock alone"] = function () {
+    realTree(tree => {
+        Harness.equal(stagedRun(tree, "install.sh", "/share").status, 0,
+                      "the staged install completes");
+        let target = tree.stage + "/share/cinnamon/applets/" + UUID;
+        let lock = tree.stage + "/share/cinnamon/applets/." + UUID + ".deployment.lock";
+        let ready = tree.directory + "/ready";
+        let outcome = Harness.settle(done => Privileged._spawn(
+            ["sh", "-c",
+             "set -eu; . \"$1/tools/deployment-lock.sh\"\n" +
+             "( acquire_deployment_lock \"$2\"; : > \"$3\"; sleep 1 ) &\n" +
+             "while [ ! -f \"$3\" ]; do sleep 0.01; done\n" +
+             "status=0\n" +
+             "env -u POWERTOYS_DEPLOYMENT_LOCK_HELD DESTDIR=\"$4\" PREFIX=/share " +
+             "sh \"$1/tools/uninstall.sh\" 9>&- || status=$?\n" +
+             "[ -e \"$5\" ] && echo lock-present\n" +
+             "wait\n" +
+             "exit \"$status\"",
+             "concurrent-uninstall", tree.source, target, ready, tree.stage, lock],
+            (status, stderr, stdout) => done({ status: status, stderr: stderr,
+                                               stdout: (stdout || "").trim() })),
+        "a staged uninstall against a held lock");
+        Harness.ok(outcome.status !== 0, "the uninstall is excluded");
+        Harness.ok(outcome.stderr.indexOf("another deployment operation owns") >= 0,
+                   "and says why: " + outcome.stderr);
+        Harness.equal(outcome.stdout, "lock-present", "the holder's lock file was not removed");
+        Harness.equal(read(target + "/applet.js"), "new applet.js", "nor was the applet");
     });
 };

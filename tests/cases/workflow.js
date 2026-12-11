@@ -51,3 +51,33 @@ cases["every job and every waiting step states a timeout"] = function () {
                    "step \"" + named[1] + "\" states a timeout");
     }
 };
+
+function readme() {
+    return Harness.readFile(Harness.testsDir() + "/../README.md");
+}
+
+/* The README says when the workflow runs; the `on:` block is what decides. */
+cases["the README describes the workflow's triggers"] = function () {
+    let triggers = workflow("check.yml").match(/^on:\n((?:  .*\n)+)/m);
+    Harness.ok(triggers !== null, "the workflow states its triggers");
+    let active = (triggers[1].match(/^ {2}[a-z_]+:/gm) || []).map(line => line.trim());
+    Harness.deepEqual(active, ["workflow_dispatch:"], "only a manual dispatch is enabled");
+    let text = readme().replace(/\s+/g, " ");
+    Harness.equal(text.indexOf("On every push and pull request"), -1,
+                  "the README claims no automatic run");
+    Harness.ok(/started by hand|manually dispatched|manual dispatch/.test(text),
+               "and says the workflow is started by hand");
+};
+
+/* Every package the check job installs is one `make check` needs, so the
+ * developer install command names each of them too. */
+cases["the developer install command names every package the check job installs"] = function () {
+    let installed = workflow("check.yml").match(
+        /apt-get install --no-install-recommends -y \\\n\s*([^\n]+)/);
+    Harness.ok(installed !== null, "the check job installs its packages");
+    let command = readme().match(/sudo apt install ([^`]*?)\nmake check/);
+    Harness.ok(command !== null, "the README gives a developer install command");
+    let named = command[1].replace(/\\\n/g, " ").split(/\s+/).filter(word => word !== "");
+    for (let name of installed[1].trim().split(/\s+/))
+        Harness.ok(named.indexOf(name) >= 0, "the README install command names " + name);
+};

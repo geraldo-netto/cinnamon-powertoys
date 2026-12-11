@@ -263,9 +263,9 @@ command-line utilities.
 | Install or upgrade | `flock` for the deployment transaction. `gdbus` and `python3` are required to parse exact running-applet membership, replace and reload an existing live install safely; without `gdbus`, only a first or staged install can proceed. |
 | Uninstall from a live session | `flock`, `gdbus`, `gsettings` and `python3`, so the script can disable the exact panel entry, verify that Cinnamon unloaded it and roll back on failure. A `DESTDIR` package-image uninstall does not touch the session and does not need the last three. |
 | Install source translations | gettext's `msgfmt`, but only when one or more `.po` files exist; this repository currently carries only the `.pot` template. |
-| Develop and check | `make`, `cjs` and `python3`; gettext for translation work, and Cinnamon's `cinnamon-xlet-makepot` for `make pot`. |
+| Develop and check | `make`, `cjs` with the UPower typelib, `python3`, `shellcheck`, `flake8` and `unzip`, which `make check` requires rather than skips; gettext for translation work, and Cinnamon's `cinnamon-xlet-makepot` for `make pot`. |
 | Install or remove privileged changes | root, `flock` and `python3`; gettext's `msgfmt` when the source tree contains one or more completed `.po` catalogues, so their policy-dialog strings can be embedded. |
-| Install or remove optional RAPL access | root, `getent` for live group validation and `udevadm` to reload and replay the powercap rules. |
+| Install or remove optional RAPL access | root, `getent` for live group validation and `udevadm` to reload and replay the powercap rules and wait until the replayed events are applied. |
 
 ### The applet
 
@@ -303,7 +303,7 @@ uninstall does not have and must not ask for.
 
 ```sh
 sudo apt install cjs gettext gir1.2-upowerglib-1.0 make python3 \
-    python3-flake8 shellcheck
+    python3-flake8 shellcheck unzip
 make check
 ```
 
@@ -316,7 +316,8 @@ every installation script, and `flake8` the Python tools beside them:
 `tools/shell-syntax.sh` says each script parses, one script per `sh -n` call,
 and those two say whether it means what it looks like.
 `make check` fails when either is missing rather than skipping the gate, so
-neither is optional. `cinnamon-xlet-makepot`, which `make pot`
+neither is optional. Nor is `unzip`: the packaging cases read the built
+archive through it. `cinnamon-xlet-makepot`, which `make pot`
 calls, ships in the `cinnamon` package itself and so is already there on the
 desktop this is written for.
 
@@ -438,7 +439,9 @@ non-interactive script that draws nothing. It grants nothing else: the helper
 takes six fixed commands - the five changes and the protocol handshake - and
 checks every value against the list the kernel itself advertises where there is
 one, and against a fixed range where the kernel advertises nothing: `boost`
-against `0|1`, and the charge threshold against 20-100. `make check` fails if any of that is widened.
+against `0|1`, and the charge threshold against 20-100, written as a plain
+decimal number with no sign or leading zero. `make check` fails if any of that
+is widened.
 
 **Why the second file.** Authentication makes the selected executable root, so
 that path must be one its caller cannot rewrite before or after authorisation.
@@ -657,8 +660,8 @@ cjs tests/run.js      # tests only
 cjs tests/run.js io   # only cases whose name contains "io"
 ```
 
-On every push and pull request the workflow runs `make check` and `make
-coverage`; every measured function must reach the Makefile's 80% default. It
+The workflow is started by hand (a manual dispatch; its push and pull request
+triggers are switched off). It runs `make check` and `make coverage`; every measured function must reach the Makefile's 80% default. It
 then stages installation and uninstallation of the applet, the polkit
 action/helper pair and the RAPL rule, preserving unrelated files around each
 target. Finally it checks that the translation template still matches the
@@ -666,7 +669,7 @@ strings in the source — the template is regenerated and both sides are put
 through `msgcat --no-location --sort-output`, so what is held to is the msgids,
 their plurals and flags and the comments that tell a translator what a string
 is for, and not the line numbers a refactor moves. See
-[.github/workflows/check.yml](.github/workflows/check.yml). None of it needs
+[.github/workflows/check.yml](https://github.com/geraldo-netto/cinnamon-powertoys/blob/main/.github/workflows/check.yml). None of it needs
 Cinnamon, a session bus or real hardware, because the libraries take their
 file root, their D-Bus calls and their spawns as parameters. It does need one
 typelib, `gir1.2-upowerglib-1.0`, which the runner installs alongside `cjs`.

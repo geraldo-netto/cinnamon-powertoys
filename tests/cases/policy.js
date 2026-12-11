@@ -84,6 +84,50 @@ cases["dropping the active session's authentication fails the check"] = function
     Harness.ok(result.stderr.indexOf("allow_active") >= 0, "and the failure names it");
 };
 
+cases["self-authentication in the active session fails the check"] = function () {
+    /* README: anyone who is not an administrator is still asked for an
+     * administrator password. auth_self lets any active user authorise root
+     * with their own password, so it is a widening, not an authentication. */
+    for (let value of ["auth_self", "auth_self_keep"]) {
+        let result = check([["<allow_active>auth_admin_keep</allow_active>",
+                             "<allow_active>" + value + "</allow_active>"]]);
+        Harness.ok(result.status !== 0, value + " is refused");
+        Harness.ok(result.stderr.indexOf("administrator") >= 0,
+                   "and the failure names the administrator requirement: " + result.stderr);
+    }
+    for (let value of ["auth_admin", "auth_admin_keep"]) {
+        let result = check([["<allow_active>auth_admin_keep</allow_active>",
+                             "<allow_active>" + value + "</allow_active>"]]);
+        Harness.equal(result.status, 0, value + " is an administrator authentication: " +
+                      result.stderr);
+    }
+};
+
+cases["the action the builder generates passes the documented contract"] = function () {
+    let root = Harness.testsDir() + "/..";
+    let directory = GLib.dir_make_tmp("powertoys-policy-generated-XXXXXX");
+    try {
+        let output = directory + "/generated.policy";
+        let built = Harness.settle(done => Privileged._spawn(
+            ["python3", root + "/tools/build-policy.py", policyPath(),
+             Harness.xletDir() + "/po", output],
+            (status, stderr) => done({ status: status, stderr: stderr })),
+        "the policy build");
+        Harness.equal(built.status, 0, "the shipped template builds: " + built.stderr);
+        Harness.ok(Harness.readFile(output).indexOf(
+            "<allow_active>auth_admin_keep</allow_active>") >= 0,
+            "the generated action keeps the administrator authentication");
+        let checked = Harness.settle(done => Privileged._spawn(
+            ["python3", checker(), output, HELPER],
+            (status, stderr) => done({ status: status, stderr: stderr })),
+        "the generated policy check");
+        Harness.equal(checked.status, 0, "and passes the checker: " + checked.stderr);
+    } finally {
+        GLib.spawn_sync(null, ["rm", "-rf", directory], null,
+                        GLib.SpawnFlags.SEARCH_PATH, null);
+    }
+};
+
 cases["the discouraged display forwarding is absent and stays absent"] = function () {
     let source = Harness.readFile(policyPath());
     Harness.ok(source.indexOf('<annotate key="org.freedesktop.policykit.exec.allow_gui"') < 0,

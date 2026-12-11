@@ -136,13 +136,13 @@ if [ -z "${DESTDIR:-}" ]; then
         live_status=0
         active_source=$(cinnamon_xlet_live_path "$UUID") || live_status=$?
         # Reading a live applet's source directory needs org.Cinnamon.Eval,
-        # which a stock session refuses because `development-tools` is off.
-        # That refusal is not a broken session and used to make this refuse to
-        # uninstall a running applet at all. The comparison below is a guard
-        # against removing a copy at this prefix while a different copy is the
-        # one on the panel; unverifiable, it is stated rather than fatal.
+        # which a session can refuse. That refusal is not a broken session and
+        # used to make this refuse to uninstall a running applet at all. The
+        # comparison below is a guard against removing a copy at this prefix
+        # while a different copy is the one on the panel; unverifiable, it is
+        # stated rather than fatal.
         if [ "$live_status" -eq 3 ]; then
-            echo "could not check where the running $UUID was loaded from: Cinnamon's Eval interface is off (the org.cinnamon development-tools setting). Removing the copy at $TARGET_DIR" >&2
+            echo "could not check where the running $UUID was loaded from: Cinnamon refused org.Cinnamon.Eval. Removing the copy at $TARGET_DIR" >&2
         elif [ "$live_status" -ne 0 ]; then
             echo "could not determine where the running $UUID was loaded from; uninstall was not changed" >&2
             exit 1
@@ -169,7 +169,9 @@ if raw.startswith("@as "):
     raw = raw[4:]
 entries = ast.literal_eval(raw)
 uuid = os.environ["POWERTOYS_UUID"]
-print(repr([entry for entry in entries if uuid not in entry.split(":")]))
+# !UUID is the same applet, force-enabled past its version check.
+ours = {uuid, "!" + uuid}
+print(repr([entry for entry in entries if ours.isdisjoint(entry.split(":"))]))
 ')
 fi
 
@@ -239,6 +241,13 @@ if [ -n "$SOURCE_BACKUP" ] && ! rm -rf -- "$SOURCE_BACKUP"; then
 fi
 if ! rm -rf -- "$TRANSLATION_BACKUP"; then
     echo "warning: applet removed, but translation backup remains at $TRANSLATION_BACKUP" >&2
+fi
+# The staged install's contract: a package image has no live applet for the
+# lock to protect, so once this run has committed its lock file is the one
+# thing it would leave in the image. Removed last, after every concurrent run
+# was already excluded; the open descriptor keeps this one's hold until exit.
+if [ -n "${DESTDIR:-}" ]; then
+    rm -f -- "$TARGET_PARENT/.$UUID.deployment.lock"
 fi
 echo "removed $TARGET_DIR"
 

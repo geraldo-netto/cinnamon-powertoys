@@ -295,6 +295,57 @@ cases["the staged Make target publishes the runtime policy pair"] = function () 
     }
 };
 
+/* The recipe builds the action, checks it and only then publishes it. Each of
+ * the first two failing has to stop the third, with the installed pair as it
+ * was: a builder that fails and a checker that rejects what was built. */
+function stagedPolicyFailure(builderSource) {
+    let directory = GLib.dir_make_tmp("powertoys-policy-refusal-XXXXXX");
+    try {
+        let root = directory + "/root";
+        let helper = root + "/usr/local/lib/cinnamon-powertoys/powertoys-helper";
+        let action = root +
+            "/usr/share/polkit-1/actions/io.github.geraldo-netto.cinnamon-powertoys.policy";
+        GLib.mkdir_with_parents(GLib.path_get_dirname(helper), 0o755);
+        GLib.mkdir_with_parents(GLib.path_get_dirname(action), 0o755);
+        GLib.file_set_contents(helper, "previous helper\n");
+        GLib.file_set_contents(action, "previous action\n");
+        let builder = directory + "/builder.py";
+        GLib.file_set_contents(builder, builderSource);
+        let outcome = Harness.settle(done => Privileged._spawn(
+            ["make", "-s", "-C", Harness.testsDir() + "/..", "install-policy",
+             "DESTDIR=" + root, "POLICY_BUILDER=" + builder],
+            (status, stderr) => done({ status: status, stderr: stderr })),
+        "the refused staged policy Make target");
+        outcome.helper = Harness.readFile(helper);
+        outcome.action = Harness.readFile(action);
+        return outcome;
+    } finally {
+        GLib.spawn_sync(null, ["rm", "-rf", directory], null,
+                        GLib.SpawnFlags.SEARCH_PATH, null);
+    }
+}
+
+cases["a failed policy build publishes nothing"] = function () {
+    let outcome = stagedPolicyFailure("import sys\nsys.exit(3)\n");
+    Harness.ok(outcome.status !== 0, "the builder's failure fails the target");
+    Harness.equal(outcome.helper, "previous helper\n", "the previous helper is intact");
+    Harness.equal(outcome.action, "previous action\n", "and so is the previous action");
+};
+
+cases["a built action the checker rejects is not published"] = function () {
+    let outcome = stagedPolicyFailure(
+        "import sys\n" +
+        "text = open(sys.argv[1]).read()\n" +
+        "open(sys.argv[3], 'w').write(text.replace(" +
+        "'<allow_active>auth_admin_keep</allow_active>', " +
+        "'<allow_active>yes</allow_active>'))\n");
+    Harness.ok(outcome.status !== 0, "the rejection fails the target");
+    Harness.ok(outcome.stderr.indexOf("allow_active") >= 0,
+               "the checker's reason is shown: " + outcome.stderr);
+    Harness.equal(outcome.helper, "previous helper\n", "the previous helper is intact");
+    Harness.equal(outcome.action, "previous action\n", "and so is the previous action");
+};
+
 cases["staged system transitions lock new package roots as directories"] = function () {
     let directory = GLib.dir_make_tmp("powertoys-new-package-roots-XXXXXX");
     try {
@@ -375,7 +426,7 @@ function writeExecutable(path, source) {
     GLib.chmod(path, 0o700);
 }
 
-function transition(action, udevSource, withCounter, signalPublish) {
+function transition(action, udevSource, withCounter, signalPublish, environment) {
     let directory = GLib.dir_make_tmp("powertoys-rapl-transition-XXXXXX");
     try {
         let bin = directory + "/bin";
@@ -410,8 +461,9 @@ function transition(action, udevSource, withCounter, signalPublish) {
         let tool = Harness.testsDir() + "/../tools/rapl-access.sh";
         let outcome = Harness.settle(done => Privileged._spawn(
             ["env", "PATH=" + path, "DESTDIR=",
-             "POWERTOYS_POWERCAP_ROOT=" + powercap, "POWERTOYS_LOG=" + log,
-             "sh", tool, action, source, destination, "adm", directory],
+             "POWERTOYS_POWERCAP_ROOT=" + powercap, "POWERTOYS_LOG=" + log].concat(
+                Object.keys(environment || {}).map(key => key + "=" + environment[key]),
+                ["sh", tool, action, source, destination, "adm", directory]),
             (status, stderr) => done({
                 status: status,
                 stderr: stderr,
@@ -489,9 +541,9 @@ cases["RAPL uninstall waits for install publication and live replay"] = function
         Harness.equal(outcome.status, 0, "both transitions complete: " + outcome.stderr);
         Harness.equal(Harness.readFile(log).trim(),
                       "install control --reload\n" +
-                      "install trigger --subsystem-match=powercap\n" +
+                      "install trigger --settle --subsystem-match=powercap\n" +
                       "uninstall control --reload\n" +
-                      "uninstall trigger --subsystem-match=powercap",
+                      "uninstall trigger --settle --subsystem-match=powercap",
                       "uninstall begins only after install finishes its live replay");
         Harness.equal(GLib.file_test(destination, GLib.FileTest.EXISTS), false,
                       "the later uninstall removes the committed rule");
@@ -523,7 +575,7 @@ cases["a failed RAPL uninstall still revokes live access"] = function () {
     let reload = outcome.calls.indexOf("udevadm control --reload");
     let owner = outcome.calls.indexOf("chgrp root ");
     let mode = outcome.calls.indexOf("chmod 0400 ");
-    let trigger = outcome.calls.indexOf("udevadm trigger --subsystem-match=powercap");
+    let trigger = outcome.calls.indexOf("udevadm trigger --settle --subsystem-match=powercap");
     Harness.ok(reload >= 0 && owner > reload && mode > owner && trigger > mode,
                "live counters are revoked and remaining policy replayed despite reload failure");
 };
@@ -626,4 +678,372 @@ cases["the phony list and the targets are the same set"] = function () {
                       "a target that is not phony stops working the day a file takes its name");
     Harness.deepEqual(phony.filter(name => names.indexOf(name) < 0), [],
                       "and a phony name that is no longer a target is half a rename");
+};
+
+/* An output directory the caller names is theirs: earlier releases and
+ * anything else kept there survive a failed run, a path with a space in it is
+ * one path, and the directories either side of it are not touched. Each case
+ * works in a copy carrying only what its target reads. */
+function makeTree(directory, entries) {
+    let copy = directory + "/tree";
+    GLib.mkdir_with_parents(copy, 0o755);
+    let copied = Harness.settle(done => Privileged._spawn(
+        ["sh", "-c", 'from=$1; to=$2; shift 2; cd "$from" && cp -R "$@" "$to"',
+         "tree-copy", Harness.testsDir() + "/..", copy].concat(entries),
+        (status, stderr) => done({ status: status, stderr: stderr })), "the tree copy");
+    Harness.equal(copied.status, 0, "the tree was copied: " + copied.stderr);
+    return copy;
+}
+
+function makeIn(tree, args) {
+    return Harness.settle(done => Privileged._spawn(
+        ["make", "-s", "-C", tree].concat(args),
+        (status, stderr, stdout) => done({ status: status, stderr: stderr,
+                                           stdout: stdout || "" })),
+    "make " + args.join(" "));
+}
+
+function exists(path) {
+    return GLib.file_test(path, GLib.FileTest.EXISTS);
+}
+
+function withScratch(prefix, body) {
+    let directory = GLib.dir_make_tmp(prefix + "-XXXXXX");
+    try {
+        return body(directory);
+    } finally {
+        GLib.spawn_sync(null, ["rm", "-rf", directory], null,
+                        GLib.SpawnFlags.SEARCH_PATH, null);
+    }
+}
+
+const PACKAGE_INPUTS = ["Makefile", "files", "polkit", "tools", "info.json",
+                        "README.md", "screenshot.png", "LICENSE", "docs"];
+
+function sentinels(directory, names) {
+    for (let name of names) {
+        GLib.mkdir_with_parents(directory + "/" + name, 0o755);
+        GLib.file_set_contents(directory + "/" + name + "/keep", name + "\n");
+    }
+}
+
+cases["a failed release build keeps what its output directory held"] = function () {
+    withScratch("powertoys-dist-failure", directory => {
+        let tree = makeTree(directory, PACKAGE_INPUTS);
+        GLib.unlink(tree + "/screenshot.png");
+        sentinels(directory, ["out", "put", "out put"]);
+        let release = directory + "/out put/" + "cinnamon-powertoys@geraldo-netto-0.0.1.zip";
+        GLib.file_set_contents(release, "an earlier release\n");
+        let outcome = makeIn(tree, ["dist", "DIST_DIR=" + directory + "/out put"]);
+        Harness.ok(outcome.status !== 0, "a missing wrapper asset fails the build");
+        for (let name of ["out", "put", "out put"])
+            Harness.equal(exists(directory + "/" + name + "/keep"), true,
+                          name + "/keep survived the failed build");
+        Harness.equal(Harness.readFile(release), "an earlier release\n",
+                      "the earlier release is intact");
+    });
+};
+
+cases["a release build publishes only its own archive and checksum"] = function () {
+    withScratch("powertoys-dist-success", directory => {
+        let tree = makeTree(directory, PACKAGE_INPUTS);
+        sentinels(directory, ["out", "put", "out put"]);
+        let release = directory + "/out put/" + "cinnamon-powertoys@geraldo-netto-0.0.1.zip";
+        GLib.file_set_contents(release, "an earlier release\n");
+        let outcome = makeIn(tree, ["dist", "DIST_DIR=" + directory + "/out put"]);
+        Harness.equal(outcome.status, 0, "the build completes: " + outcome.stderr);
+        for (let name of ["out", "put", "out put"])
+            Harness.equal(exists(directory + "/" + name + "/keep"), true,
+                          name + "/keep survived the build");
+        Harness.equal(Harness.readFile(release), "an earlier release\n",
+                      "an earlier release beside the new one is kept");
+        let version = JSON.parse(Harness.readFile(tree + "/files/" +
+            "cinnamon-powertoys@geraldo-netto/metadata.json")).version;
+        let archive = directory + "/out put/cinnamon-powertoys@geraldo-netto-" +
+            version + ".zip";
+        Harness.equal(exists(archive), true, "the archive is in the named directory");
+        Harness.equal(exists(archive + ".sha256"), true, "and so is its checksum");
+        let listing = Harness.settle(done => Privileged._spawn(
+            ["ls", "-A", directory + "/out put"],
+            (status, stderr, stdout) => done(stdout || "")), "the output listing");
+        Harness.deepEqual(listing.trim().split("\n").sort(),
+                          ["cinnamon-powertoys@geraldo-netto-0.0.1.zip",
+                           "cinnamon-powertoys@geraldo-netto-" + version + ".zip",
+                           "cinnamon-powertoys@geraldo-netto-" + version + ".zip.sha256",
+                           "keep"].sort(),
+                          "and nothing temporary was left beside them");
+    });
+};
+
+/* The coverage target over a stand-in run, so the case measures the recipe
+ * and does not run the whole suite inside itself. */
+function coverageIn(directory, runSource) {
+    let tree = makeTree(directory, ["Makefile", "files", "tools"]);
+    GLib.mkdir_with_parents(tree + "/tests", 0o755);
+    GLib.file_set_contents(tree + "/tests/run.js", runSource);
+    return makeIn(tree, ["coverage", "COVERAGE_DIR=" + directory + "/measure results"]);
+}
+
+cases["a failed coverage run keeps what its output directory held"] = function () {
+    withScratch("powertoys-coverage-failure", directory => {
+        sentinels(directory, ["measure", "results", "measure results"]);
+        GLib.mkdir_with_parents(directory + "/measure results/modules", 0o755);
+        GLib.file_set_contents(directory + "/measure results/modules/stale.js", "stale\n");
+        let outcome = coverageIn(directory,
+            "print('the stand-in suite failed');\nimports.system.exit(1);\n");
+        Harness.ok(outcome.status !== 0, "the failed run fails the target");
+        Harness.ok(outcome.stdout.indexOf("the stand-in suite failed") >= 0,
+                   "its log is shown: " + outcome.stdout + outcome.stderr);
+        for (let name of ["measure", "results", "measure results"])
+            Harness.equal(exists(directory + "/" + name + "/keep"), true,
+                          name + "/keep survived the failed run");
+        Harness.equal(exists(directory + "/measure results/run.log"), true,
+                      "the log is written inside the one named directory");
+        Harness.equal(exists(directory + "/measure results/modules/stale.js"), false,
+                      "an earlier run's measured copies are this target's to clear");
+    });
+};
+
+/* A directory standing where a file is to be published is not a destination:
+ * `mv` would move the staged file inside it and report success. */
+function directoryDestination(tool, args, occupied) {
+    return withScratch("powertoys-directory-destination", directory => {
+        GLib.mkdir_with_parents(directory + "/source", 0o755);
+        GLib.file_set_contents(directory + "/source/helper", "new helper\n");
+        GLib.file_set_contents(directory + "/source/action.policy", "new policy\n");
+        GLib.file_set_contents(directory + "/source/rule", "GROUP=@GROUP@\n");
+        let live = directory + "/live";
+        GLib.mkdir_with_parents(live, 0o755);
+        GLib.file_set_contents(live + "/helper", "old helper\n");
+        GLib.file_set_contents(live + "/action.policy", "old policy\n");
+        GLib.file_set_contents(live + "/rule", "old rule\n");
+        GLib.unlink(live + "/" + occupied);
+        GLib.mkdir_with_parents(live + "/" + occupied, 0o755);
+        GLib.file_set_contents(live + "/" + occupied + "/kept", "kept\n");
+        let outcome = Harness.settle(done => Privileged._spawn(
+            ["env", "DESTDIR=" + directory + "/stage", "sh",
+             Harness.testsDir() + "/../tools/" + tool].concat(
+                args.map(arg => arg.replace(/^@/, directory + "/"))),
+            (status, stderr) => done({ status: status, stderr: stderr })),
+        tool + " over a directory");
+        let listing = Harness.settle(done => Privileged._spawn(
+            ["sh", "-c", 'cd "$1" && find . | sort', "listing", live],
+            (status, stderr, stdout) => done(stdout || "")), "the live listing");
+        outcome.listing = listing.trim().split("\n");
+        let files = {};
+        for (let entry of outcome.listing) {
+            let name = entry.slice(2);
+            if (GLib.file_test(live + "/" + name, GLib.FileTest.IS_REGULAR))
+                files[name] = Harness.readFile(live + "/" + name);
+        }
+        outcome.read = name => files[name];
+        return outcome;
+    });
+}
+
+cases["a directory at either policy destination fails before publication"] = function () {
+    for (let occupied of ["helper", "action.policy"]) {
+        let outcome = directoryDestination("install-policy.sh",
+            ["install", "@source/helper", "@live/helper",
+             "@source/action.policy", "@live/action.policy", "@lock"], occupied);
+        Harness.ok(outcome.status !== 0, "a directory at " + occupied + " is refused");
+        Harness.ok(outcome.stderr.indexOf("not a file") >= 0,
+                   "and the refusal says why: " + outcome.stderr);
+        Harness.equal(outcome.read(occupied + "/kept"), "kept\n",
+                      "the directory's contents are untouched");
+        let other = occupied === "helper" ? "action.policy" : "helper";
+        Harness.equal(outcome.read(other), "old " + (other === "helper" ? "helper" : "policy") +
+                      "\n", "the other member of the pair is the previous one");
+        Harness.deepEqual(outcome.listing,
+                          [".", "./action.policy", "./helper", "./" + occupied + "/kept",
+                           "./rule"].sort(),
+                          "nothing was staged into or left beside the destinations");
+    }
+};
+
+cases["a directory at the RAPL rule destination fails before publication"] = function () {
+    let outcome = directoryDestination("rapl-access.sh",
+        ["install", "@source/rule", "@live/rule", "adm", "@lock"], "rule");
+    Harness.ok(outcome.status !== 0, "a directory at the rule is refused");
+    Harness.ok(outcome.stderr.indexOf("not a file") >= 0,
+               "and the refusal says why: " + outcome.stderr);
+    Harness.equal(outcome.read("rule/kept"), "kept\n", "the directory's contents are untouched");
+    Harness.deepEqual(outcome.listing,
+                      [".", "./action.policy", "./helper", "./rule", "./rule/kept"],
+                      "nothing was staged into or left beside the destination");
+};
+
+cases["a transition lock that cannot be opened is reported in its own words"] = function () {
+    withScratch("powertoys-transition-lock-open", directory => {
+        let closed = directory + "/closed";
+        GLib.mkdir_with_parents(closed, 0o555);
+        if (Harness.settle(done => Privileged._spawn(
+                ["sh", "-c", ': > "$1/probe"', "probe", closed],
+                status => done(status)), "the write probe") === 0)
+            Harness.skip("this user can write into a read-only directory");
+        let outcome = Harness.settle(done => Privileged._spawn(
+            ["sh", "-c", 'set -eu; . "$1"; acquire_transition_lock "$2" RAPL; echo held',
+             "transition-lock", Harness.testsDir() + "/../tools/transition-lock.sh",
+             closed + "/lock"],
+            (status, stderr, stdout) => done({ status: status, stderr: stderr,
+                                               stdout: stdout || "" })),
+        "the unopenable transition lock");
+        Harness.ok(outcome.status !== 0, "the lock is not taken");
+        Harness.ok(outcome.stderr.indexOf("cannot open RAPL transition lock") >= 0,
+                   "and the reason is the tool's own: " + outcome.stderr);
+        GLib.chmod(closed, 0o755);
+    });
+};
+
+/* The live group check needs getent, and without it a rule naming a group
+ * that does not exist was published anyway. A PATH carrying every command the
+ * tool uses except getent stands in for a machine without it. */
+function withoutGetent(directory) {
+    let bin = directory + "/bin-no-getent";
+    GLib.mkdir_with_parents(bin, 0o755);
+    for (let command of ["sh", "dirname", "flock", "install", "mktemp", "sed", "chmod",
+                         "chgrp", "mv", "cp", "rm", "cat", "sleep", "touch", "printf"]) {
+        let found = GLib.find_program_in_path(command);
+        if (found !== null)
+            GLib.file_set_contents(bin + "/" + command,
+                                   "#!/bin/sh\nexec " + found + " \"$@\"\n");
+        GLib.chmod(bin + "/" + command, 0o755);
+    }
+    writeExecutable(bin + "/udevadm",
+        "#!/bin/sh\nprintf 'udevadm %s\\n' \"$*\" >> \"$POWERTOYS_LOG\"\n");
+    return bin;
+}
+
+function raplWithoutGetent(destdir) {
+    return withScratch("powertoys-rapl-no-getent", directory => {
+        let bin = withoutGetent(directory);
+        let rules = directory + "/rules";
+        GLib.mkdir_with_parents(rules, 0o755);
+        GLib.file_set_contents(directory + "/source.rules", "GROUP=@GROUP@\n");
+        GLib.file_set_contents(rules + "/99.rules", "old rule\n");
+        GLib.file_set_contents(directory + "/calls", "");
+        return Harness.settle(done => Privileged._spawn(
+            ["/usr/bin/env", "PATH=" + bin, "DESTDIR=" + (destdir ? directory + "/stage" : ""),
+             "POWERTOYS_POWERCAP_ROOT=" + directory + "/powercap",
+             "POWERTOYS_LOG=" + directory + "/calls",
+             "sh", Harness.testsDir() + "/../tools/rapl-access.sh", "install",
+             directory + "/source.rules", rules + "/99.rules", "adm", directory + "/lock"],
+            (status, stderr) => done({
+                status: status,
+                stderr: stderr,
+                rule: Harness.readFile(rules + "/99.rules"),
+                calls: Harness.readFile(directory + "/calls"),
+            })), "the RAPL install without getent");
+    });
+}
+
+cases["a live RAPL install without getent fails before publishing"] = function () {
+    let outcome = raplWithoutGetent(false);
+    Harness.ok(outcome.status !== 0, "an unverifiable group fails the install");
+    Harness.ok(outcome.stderr.indexOf("getent") >= 0,
+               "and says what is missing: " + outcome.stderr);
+    Harness.equal(outcome.rule, "old rule\n", "the previous rule is still published");
+    Harness.equal(outcome.calls, "", "and udev was not touched");
+};
+
+cases["a staged RAPL install needs no getent"] = function () {
+    let outcome = raplWithoutGetent(true);
+    Harness.equal(outcome.status, 0,
+                  "the target machine's accounts are not this one's: " + outcome.stderr);
+    Harness.equal(outcome.rule, "GROUP=adm\n", "the staged rule is published");
+};
+
+/* udevadm trigger queues its events and returns before they are processed.
+ * This stand-in does the same: a plain trigger finishes its events in the
+ * background a moment later, `trigger --settle` and `settle` wait for them.
+ * A transition holds its lock until the permissions it promised are live. */
+const DELAYED_UDEV = "#!/bin/sh\n" +
+    "log=\"$POWERTOYS_LOG\"\n" +
+    "pending=\"$log.pending\"\n" +
+    "printf '%s\\n' \"udevadm $*\" >> \"$log\"\n" +
+    "case \"$*\" in\n" +
+    "  *trigger*)\n" +
+    "    if [ -n \"$POWERTOYS_FAIL_TRIGGER\" ] && [ ! -f \"$log.failed\" ]; then\n" +
+    "      touch \"$log.failed\"; exit 9\n" +
+    "    fi\n" +
+    "    touch \"$pending\"\n" +
+    /* Processed by udevd, not by this process: nothing it holds open - the
+     * caller's lock, its output - is held by the events. */
+    "    ( sleep 0.3; printf 'events settled\\n' >> \"$log\"; rm -f \"$pending\" ) " +
+    "</dev/null >/dev/null 2>&1 8>&- 9>&- &\n" +
+    "    case \"$*\" in *--settle*) wait;; esac;;\n" +
+    "  settle*)\n" +
+    "    while [ -f \"$pending\" ]; do sleep 0.05; done;;\n" +
+    "esac\n";
+
+function settledAfterLastTrigger(calls) {
+    let lines = calls.trim().split("\n");
+    let trigger = -1;
+    lines.forEach((line, index) => {
+        if (line.indexOf("udevadm trigger") === 0)
+            trigger = index;
+    });
+    return trigger >= 0 && lines.slice(trigger + 1).indexOf("events settled") >= 0;
+}
+
+cases["a RAPL install returns once its live permissions have settled"] = function () {
+    let outcome = transition("install", DELAYED_UDEV, false);
+    Harness.equal(outcome.status, 0, "the install completes: " + outcome.stderr);
+    Harness.ok(settledAfterLastTrigger(outcome.calls),
+               "the replayed events were processed before it returned: " + outcome.calls);
+};
+
+cases["a RAPL rollback returns once the restored permissions have settled"] = function () {
+    let outcome = transition("install", DELAYED_UDEV, false, false,
+                             { POWERTOYS_FAIL_TRIGGER: "yes" });
+    Harness.ok(outcome.status !== 0, "the failed replay fails the install");
+    Harness.equal(outcome.destination, "old rule\n", "the previous rule is restored");
+    Harness.ok(settledAfterLastTrigger(outcome.calls),
+               "and its replay was processed before it returned: " + outcome.calls);
+};
+
+cases["a RAPL removal returns once the revoked permissions have settled"] = function () {
+    let outcome = transition("uninstall", DELAYED_UDEV, true);
+    Harness.equal(outcome.status, 0, "the removal completes: " + outcome.stderr);
+    Harness.ok(settledAfterLastTrigger(outcome.calls),
+               "the replayed events were processed before it returned: " + outcome.calls);
+};
+
+cases["a competing RAPL removal waits for the install's events to settle"] = function () {
+    withScratch("powertoys-rapl-settle-race", directory => {
+        let bin = directory + "/bin";
+        let rules = directory + "/rules";
+        let log = directory + "/calls";
+        let tool = Harness.testsDir() + "/../tools/rapl-access.sh";
+        GLib.mkdir_with_parents(bin, 0o755);
+        GLib.mkdir_with_parents(rules, 0o755);
+        GLib.file_set_contents(directory + "/source.rules", "GROUP=@GROUP@\n");
+        GLib.file_set_contents(log, "");
+        writeExecutable(bin + "/udevadm", DELAYED_UDEV.replace(
+            "printf '%s\\n' \"udevadm $*\"", "printf '%s\\n' \"$POWERTOYS_ACTION $*\""));
+        let common = "PATH=\"" + bin + ":$PATH\" POWERTOYS_LOG=\"" + log + "\" " +
+            "POWERTOYS_POWERCAP_ROOT=\"" + directory + "/powercap\" DESTDIR= ";
+        let args = " \"" + directory + "/source.rules\" \"" + rules + "/99.rules\" adm \"" +
+            directory + "\"";
+        writeExecutable(directory + "/run-race",
+            "#!/bin/sh\n" +
+            common + "POWERTOYS_ACTION=install sh \"" + tool + "\" install" + args + " &\n" +
+            "installer=$!\n" +
+            "while ! grep -q '^install trigger' \"" + log + "\"; do sleep 0.01; done\n" +
+            common + "POWERTOYS_ACTION=uninstall sh \"" + tool + "\" uninstall" + args + " &\n" +
+            "uninstaller=$!\n" +
+            "wait \"$installer\"\n" +
+            "wait \"$uninstaller\"\n");
+        let outcome = Harness.settle(done => Privileged._spawn(
+            [directory + "/run-race"], (status, stderr) => done({ status: status,
+                                                                  stderr: stderr })),
+        "concurrent RAPL transitions with delayed events");
+        Harness.equal(outcome.status, 0, "both transitions complete: " + outcome.stderr);
+        let lines = Harness.readFile(log).trim().split("\n");
+        let settled = lines.indexOf("events settled");
+        let removal = lines.indexOf("uninstall control --reload");
+        Harness.ok(settled >= 0 && removal > settled,
+                   "the removal began only after the install's events settled: " +
+                   lines.join(" | "));
+    });
 };

@@ -30,39 +30,72 @@ esac
 # target whose catalogues are being changed.
 . "$SOURCE_ROOT/tools/deployment-lock.sh"
 DEPLOYMENT_TARGET=$(dirname "$LOCALE_DIR")/cinnamon/applets/$UUID
-acquire_deployment_lock "$DEPLOYMENT_TARGET"
+DEPLOYMENT_PARENT=$(dirname "$DEPLOYMENT_TARGET")
 
-if [ "$ACTION" = uninstall ]; then
-    removed=0
-    # Only ever this applet's own catalogue, never the directory it sits in:
-    # every other application on the machine keeps its own there too.
-    for mo in "$LOCALE_DIR"/*/LC_MESSAGES/"$UUID.mo"; do
-        [ -f "$mo" ] || continue
-        rm -f "$mo"
-        removed=$((removed + 1))
+# A standalone run over a tree with no applet directory has to create one to
+# hold its lock, and that directory and lock are then all it would leave in a
+# tree it was asked to change only the catalogues of. Such a tree has no live
+# applet for the lock to protect once this run is over - the staged install's
+# contract - so the lock file and the directories made for it go again on the
+# way out. An inherited lock belongs to the caller, and a lock beside an
+# existing applet directory stays, as the live install keeps its own.
+LOCK_ANCESTOR=
+if [ -z "${POWERTOYS_DEPLOYMENT_LOCK_HELD:-}" ] && [ ! -d "$DEPLOYMENT_PARENT" ]; then
+    LOCK_ANCESTOR=$(dirname "$DEPLOYMENT_PARENT")
+    while [ ! -d "$LOCK_ANCESTOR" ]; do
+        LOCK_ANCESTOR=$(dirname "$LOCK_ANCESTOR")
     done
-    if [ "$removed" -gt 0 ]; then
-        echo "removed $removed compiled translation(s)"
-    fi
-    exit 0
 fi
 
-has_sources=no
-for po in "$PO_DIR"/*.po; do
-    if [ -f "$po" ]; then
-        has_sources=yes
+# Removed last, after every concurrent run was already excluded; the open
+# descriptor keeps this run's hold until it exits. rmdir leaves a directory
+# anything else has written into since.
+release_lock_artifacts() {
+    [ -n "$LOCK_ANCESTOR" ] || return 0
+    rm -f -- "$(deployment_lock_path "$DEPLOYMENT_TARGET")"
+    created=$DEPLOYMENT_PARENT
+    while [ "$created" != "$LOCK_ANCESTOR" ] && rmdir -- "$created" 2>/dev/null; do
+        created=$(dirname "$created")
+    done
+}
+
+acquire_deployment_lock "$DEPLOYMENT_TARGET"
+trap 'status=$?; trap - EXIT; release_lock_artifacts; exit "$status"' EXIT
+trap 'exit 1' HUP INT TERM
+
+installed_any=no
+for mo in "$LOCALE_DIR"/*/LC_MESSAGES/"$UUID.mo"; do
+    if [ -f "$mo" ]; then
+        installed_any=yes
         break
     fi
 done
 
-if [ "$has_sources" = yes ] && ! command -v msgfmt > /dev/null 2>&1; then
-    echo "msgfmt not found, skipping translations (install the gettext package)" >&2
+# Nothing of this domain installed is nothing to remove, and no reason to
+# create the locale root or anything in it.
+if [ "$ACTION" = uninstall ] && [ "$installed_any" = no ]; then
     exit 0
 fi
 
-installed=0
-mkdir -p "$LOCALE_DIR"
-STAGING=$(mktemp -d "$LOCALE_DIR/.${UUID}.stage.XXXXXX")
+if [ "$ACTION" = install ]; then
+    has_sources=no
+    for po in "$PO_DIR"/*.po; do
+        if [ -f "$po" ]; then
+            has_sources=yes
+            break
+        fi
+    done
+
+    # No translation to publish and none installed to prune: the same.
+    [ "$has_sources" = yes ] || [ "$installed_any" = yes ] || exit 0
+
+    if [ "$has_sources" = yes ] && ! command -v msgfmt > /dev/null 2>&1; then
+        echo "msgfmt not found, skipping translations (install the gettext package)" >&2
+        exit 0
+    fi
+fi
+
+STAGING=
 BACKUP=
 BACKUP_READY=no
 BACKUP_RETAINED=no
@@ -100,10 +133,44 @@ cleanup() {
     if [ "$BACKUP_RETAINED" != yes ] && [ -n "$BACKUP" ]; then
         rm -rf -- "$BACKUP"
     fi
+    release_lock_artifacts
     exit "$status"
 }
 trap cleanup EXIT
-trap 'exit 1' HUP INT TERM
+
+# Back up this domain only. The locale directories also contain every other
+# application's catalogues and are never replaced wholesale.
+backup_catalogues() {
+    BACKUP=$(mktemp -d "$LOCALE_DIR/.${UUID}.backup.XXXXXX")
+    for mo in "$LOCALE_DIR"/*/LC_MESSAGES/"$UUID.mo"; do
+        [ -f "$mo" ] || continue
+        language=$(basename "$(dirname "$(dirname "$mo")")")
+        cp -f -- "$mo" "$BACKUP/$language.mo"
+    done
+    BACKUP_READY=yes
+}
+
+# Removal is the same transaction as publication. Catalogues are removed one
+# at a time, so a failure or a signal after the first would otherwise leave
+# whichever languages had not been reached yet; the rollback trap restores the
+# complete previous set instead. Only ever this applet's own catalogue, never
+# the directory it sits in: every other application keeps its own there too.
+if [ "$ACTION" = uninstall ]; then
+    backup_catalogues
+    removed=0
+    for mo in "$LOCALE_DIR"/*/LC_MESSAGES/"$UUID.mo"; do
+        [ -f "$mo" ] || continue
+        rm -f -- "$mo"
+        removed=$((removed + 1))
+    done
+    COMMITTED=yes
+    echo "removed $removed compiled translation(s)"
+    exit 0
+fi
+
+installed=0
+mkdir -p "$LOCALE_DIR"
+STAGING=$(mktemp -d "$LOCALE_DIR/.${UUID}.stage.XXXXXX")
 
 # Compile the complete desired set before touching any installed catalogue.
 # A broken language therefore cannot publish the valid languages before it.
@@ -120,15 +187,7 @@ for po in "$PO_DIR"/*.po; do
     installed=$((installed + 1))
 done
 
-# Back up this domain only. The locale directories also contain every other
-# application's catalogues and are never replaced wholesale.
-BACKUP=$(mktemp -d "$LOCALE_DIR/.${UUID}.backup.XXXXXX")
-for mo in "$LOCALE_DIR"/*/LC_MESSAGES/"$UUID.mo"; do
-    [ -f "$mo" ] || continue
-    language=$(basename "$(dirname "$(dirname "$mo")")")
-    cp -f -- "$mo" "$BACKUP/$language.mo"
-done
-BACKUP_READY=yes
+backup_catalogues
 
 # STAGING is inside LOCALE_DIR, so each move is a same-filesystem atomic
 # rename. The rollback trap covers a later publish or prune failure.

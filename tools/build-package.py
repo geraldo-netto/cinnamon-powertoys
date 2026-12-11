@@ -7,7 +7,8 @@ built it. So every entry here is written with a fixed timestamp, a fixed mode
 and in sorted order, and the checksum is emitted alongside.
 
 What goes in is the Cinnamon Spices submission layout and nothing else - the
-payload directory plus the three wrapper assets - which is also what
+payload directory plus the wrapper assets, and the licence and illustration
+the README links to - which is also what
 tools/check-layout.sh already holds the working tree to. The repository's own
 tooling, tests, policy and coverage output are development artifacts and are
 not shipped; the archive is the evidence of that rather than the intention.
@@ -16,10 +17,12 @@ not shipped; the archive is the evidence of that rather than the intention.
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import stat
 import subprocess
 import sys
+import tempfile
 import zipfile
 
 # The earliest timestamp the zip format can record. Any fixed value would do;
@@ -27,7 +30,9 @@ import zipfile
 # an archive that deliberately does not have one.
 EPOCH = (1980, 1, 1, 0, 0, 0)
 
-WRAPPER_ASSETS = ("info.json", "README.md", "screenshot.png")
+# The Spices wrapper, plus what its README links to: the licence, whose terms
+# require the notice to travel with every copy, and the panel illustration.
+WRAPPER_ASSETS = ("info.json", "README.md", "screenshot.png", "LICENSE", "docs/panel.png")
 
 # Regular files are readable by everyone and writable by their owner. The
 # helper is the one entry that also has to be executable, because it is a
@@ -88,17 +93,25 @@ def payload(root: Path, uuid: str) -> list[tuple[str, Path]]:
         (f"{uuid}/files/{uuid}/", base),
     ]
     for path in sorted(base.rglob("*")):
+        # rglob does not descend into a linked directory, so a link would
+        # leave its whole subtree out of the archive without a word.
+        if path.is_symlink():
+            fail(f"{path} is a link, not a file or directory the archive can carry")
         if path.is_dir():
-            if not path.is_symlink():
-                entries.append((f"{uuid}/files/{uuid}/{path.relative_to(base)}/", path))
+            entries.append((f"{uuid}/files/{uuid}/{path.relative_to(base)}/", path))
             continue
-        if not path.is_file() or path.is_symlink():
+        if not path.is_file():
             fail(f"{path} is not a regular file")
         entries.append((f"{uuid}/files/{uuid}/{path.relative_to(base)}", path))
     for name in WRAPPER_ASSETS:
         asset = root / name
-        if not asset.is_file():
+        if asset.is_symlink() or not asset.is_file():
             fail(f"missing wrapper asset {name}")
+        # Every directory an asset sits in is an explicit entry, as in the payload.
+        for parent in reversed(Path(name).parents[:-1]):
+            directory = (f"{uuid}/{parent}/", root / parent)
+            if directory not in entries:
+                entries.append(directory)
         entries.append((f"{uuid}/{name}", asset))
     return sorted(entries)
 
@@ -120,6 +133,15 @@ def write_archive(entries: list[tuple[str, Path]], destination: Path) -> None:
             archive.writestr(info, source.read_bytes())
 
 
+def staged_file(directory: Path, name: str) -> Path:
+    descriptor, path = tempfile.mkstemp(prefix=f".{name}.", dir=directory)
+    os.close(descriptor)
+    # A published file's mode is stated, like every mode inside the archive,
+    # not the owner-only mode a temporary file is created with.
+    os.chmod(path, 0o644)
+    return Path(path)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", type=Path, default=Path("."))
@@ -135,14 +157,28 @@ def main() -> int:
     policy = (root / args.policy).resolve()
     run_check(root, ["python3", "tools/check-policy.py", str(policy), args.helper])
     check_paths(root, args.uuid, policy, args.helper)
+    entries = payload(root, args.uuid)
 
+    # The output directory is the caller's: earlier releases and anything else
+    # kept there stay. This run owns two names in it, and each is written under
+    # a temporary name beside it and renamed into place only once both exist.
     args.output.mkdir(parents=True, exist_ok=True)
     archive = args.output / f"{args.uuid}-{metadata['version']}.zip"
-    write_archive(payload(root, args.uuid), archive)
-
-    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     checksum = archive.with_name(archive.name + ".sha256")
-    checksum.write_text(f"{digest}  {archive.name}\n", encoding="utf-8")
+    staged = []
+    try:
+        staged_archive = staged_file(args.output, archive.name)
+        staged.append(staged_archive)
+        write_archive(entries, staged_archive)
+        digest = hashlib.sha256(staged_archive.read_bytes()).hexdigest()
+        staged_checksum = staged_file(args.output, checksum.name)
+        staged.append(staged_checksum)
+        staged_checksum.write_text(f"{digest}  {archive.name}\n", encoding="utf-8")
+        os.replace(staged_archive, archive)
+        os.replace(staged_checksum, checksum)
+    finally:
+        for path in staged:
+            path.unlink(missing_ok=True)
 
     print(f"package ok   {archive}")
     print(f"             {digest}")

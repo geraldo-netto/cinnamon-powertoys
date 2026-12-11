@@ -45,7 +45,9 @@ const XLET = ROOT + "/files/" + UUID;
 imports.searchPath.unshift(TOOLS);
 const Loader = imports.loader;
 const Scan = imports.scan;
+const Measure = imports.measure;
 const MutationPlan = imports.mutation_plan;
+const MutationRun = imports.mutation_run;
 const Sources = imports.sources;
 
 /* ---------------------------------------------------------------- */
@@ -238,21 +240,26 @@ let fullSuite = false;
 let jobCount = 1;
 let files = [];
 
-for (let i = 0; i < args.length; i++) {
-    if (args[i] === "--min")
-        minimum = Number(args[++i]);
-    else if (args[i] === "--seed")
-        seed = Number(args[++i]);
-    else if (args[i] === "--sample")
-        sample = Number(args[++i]);
-    else if (args[i] === "--quiet")
-        quiet = true;
-    else if (args[i] === "--full-suite")
-        fullSuite = true;
-    else if (args[i] === "--jobs")
-        jobCount = Number(args[++i]);
-    else
-        files.push(args[i]);
+try {
+    for (let i = 0; i < args.length; i++) {
+        if (args[i] === "--min")
+            minimum = Measure.minimum(args[++i]);
+        else if (args[i] === "--seed")
+            seed = Number(args[++i]);
+        else if (args[i] === "--sample")
+            sample = Number(args[++i]);
+        else if (args[i] === "--quiet")
+            quiet = true;
+        else if (args[i] === "--full-suite")
+            fullSuite = true;
+        else if (args[i] === "--jobs")
+            jobCount = Number(args[++i]);
+        else
+            files.push(args[i]);
+    }
+} catch (error) {
+    printerr(error.message);
+    System.exit(2);
 }
 
 if (!Number.isInteger(jobCount) || jobCount < 1) {
@@ -262,6 +269,38 @@ if (!Number.isInteger(jobCount) || jobCount < 1) {
 
 if (files.length === 0)
     files = sourceFiles();
+
+let plans = {};
+let pending = [];
+for (let file of files) {
+    let path = XLET + "/" + file;
+    let original;
+    try {
+        original = Loader.read(path);
+    } catch (error) {
+        printerr("cannot read " + file + " to mutate it: " + error.message);
+        System.exit(2);
+    }
+    let candidates = mutants(original);
+
+    if (sample > 0 && candidates.length > sample)
+        candidates = shuffled(candidates, seed).slice(0, sample).sort((a, b) => a.line - b.line);
+
+    plans[file] = { original: original, candidates: candidates, results: [] };
+    for (let mutant of candidates)
+        pending.push({ file: file, mutant: mutant, order: pending.length });
+}
+
+/*
+ * Nothing to mutate is nothing measured. A run with no candidate in it used
+ * to score 100% and pass any threshold; it says nothing about the suite, and
+ * is refused before a workspace is made or a suite is run for it.
+ */
+if (pending.length === 0) {
+    printerr("mutants FAIL no mutant could be made in " + files.join(", ") +
+             "; nothing was measured");
+    System.exit(1);
+}
 
 /*
  * The copy everything is done to: the applet, and the suite that runs against
@@ -274,14 +313,13 @@ if (files.length === 0)
  */
 let work = GLib.dir_make_tmp("powertoys-mutate-XXXXXX");
 let copy = work + "/files/" + UUID;
-/* Tests also inspect these root fixtures. Keep the manifest explicit so the
- * isolated baseline proves the same project that the ordinary suite proves. */
-for (let part of ["files", "tests", "tools", "polkit", "udev", "install.sh",
-                  "Makefile", "README.md", "info.json", "screenshot.png"]) {
-    if (run(["cp", "-r", ROOT + "/" + part, work + "/" + part], null) !== 0) {
-        printerr("could not copy " + part + " to " + work);
-        System.exit(2);
-    }
+/* The tests read root fixtures as well as the applet, so the baseline is the
+ * whole project: see tools/mutation_run.js. */
+let uncopied = MutationRun.copyBaseline(ROOT, work);
+if (uncopied !== null) {
+    printerr("could not copy " + uncopied + " to " + work);
+    run(["rm", "-rf", work], null);
+    System.exit(2);
 }
 
 let environment = environmentWith(copy);
@@ -293,10 +331,17 @@ function sourcesIn(directory, names, prefix) {
     return sources;
 }
 
-let libraryNames = Sources.jsFiles(copy + "/lib", "");
-let caseNames = Sources.jsFiles(work + "/tests/cases", "");
-let librarySources = sourcesIn(copy + "/lib", libraryNames, "lib/");
-let caseSources = sourcesIn(work + "/tests/cases", caseNames, "");
+let librarySources;
+let caseSources;
+try {
+    librarySources = sourcesIn(copy + "/lib", Sources.jsFiles(copy + "/lib", ""), "lib/");
+    caseSources = sourcesIn(work + "/tests/cases",
+                            Sources.jsFiles(work + "/tests/cases", ""), "");
+} catch (error) {
+    printerr("cannot read the copied sources in " + work + ": " + error.message);
+    run(["rm", "-rf", work], null);
+    System.exit(2);
+}
 let namedCaseSources = {};
 for (let name in caseSources)
     namedCaseSources[name.slice(0, -3)] = caseSources[name];
@@ -309,8 +354,10 @@ for (let name in caseSources)
  * answers something the harness is waiting on - and there is no answer coming,
  * so a run without a limit waits for ever and takes the mutation run with it.
  *
- * A mutant that hangs the suite is a mutant the suite noticed, so the timeout
- * counts as a kill: it is a failure like any other, and a slower one.
+ * Running out of time is not a failing case, though. A mutant that hangs the
+ * suite runs out of it, and so does a survivor on a busy machine, so a timeout
+ * is reported as inconclusive and kept out of the score: see
+ * MutationRun.outcome.
  */
 let suite = ["timeout", "--kill-after=2", "10", "cjs", work + "/tests/run.js"];
 
@@ -326,21 +373,6 @@ if (run(suite, environment) !== 0) {
     printerr("the suite does not pass against an unmutated copy; nothing to learn here");
     run(["rm", "-rf", work], null);
     System.exit(2);
-}
-
-let plans = {};
-let pending = [];
-for (let file of files) {
-    let path = XLET + "/" + file;
-    let original = Loader.read(path);
-    let candidates = mutants(original);
-
-    if (sample > 0 && candidates.length > sample)
-        candidates = shuffled(candidates, seed).slice(0, sample).sort((a, b) => a.line - b.line);
-
-    plans[file] = { original: original, candidates: candidates, killed: 0, survived: [] };
-    for (let mutant of candidates)
-        pending.push({ file: file, mutant: mutant, order: pending.length });
 }
 
 /*
@@ -359,18 +391,26 @@ for (let i = 0; i < workerCount; i++) {
         run(["rm", "-rf", work], null);
         System.exit(2);
     }
-    workers.push({ copy: workerCopy, environment: environmentWith(workerCopy), pid: 0 });
+    workers.push({ copy: workerCopy, environment: environmentWith(workerCopy) });
 }
 
 let next = 0;
 let completed = 0;
 let loop = new GLib.MainLoop(null, false);
-let spawnFlags = GLib.SpawnFlags.SEARCH_PATH |
-    GLib.SpawnFlags.DO_NOT_REAP_CHILD |
-    GLib.SpawnFlags.STDOUT_TO_DEV_NULL |
-    GLib.SpawnFlags.STDERR_TO_DEV_NULL;
+let children = new MutationRun.Workers();
+
+/* Every way out of a running campaign goes through here: the workspace is
+ * the children's until the last of them has exited. */
+function abandon(status) {
+    children.stop(() => {
+        run(["rm", "-rf", work], null);
+        System.exit(status);
+    });
+}
 
 function startNext(worker) {
+    if (children.stopping)
+        return;
     if (next >= pending.length) {
         if (completed === pending.length)
             loop.quit();
@@ -379,51 +419,32 @@ function startNext(worker) {
 
     let job = pending[next++];
     let target = worker.copy + "/" + job.file;
-    GLib.file_set_contents(target, job.mutant.source);
 
-    let spawned;
     try {
-        spawned = GLib.spawn_async(ROOT, suiteFor(job.file), worker.environment,
-                                   spawnFlags, null);
+        GLib.file_set_contents(target, job.mutant.source);
+        children.start(ROOT, suiteFor(job.file), worker.environment, function (status) {
+            GLib.file_set_contents(target, plans[job.file].original);
+
+            /* Every case still runs before a survivor is recorded. A killed
+             * mutant stops at its first failure, after the cases most likely
+             * to reach this library have been moved to the front. */
+            plans[job.file].results.push({ mutant: job.mutant, order: job.order,
+                                           outcome: MutationRun.outcome(status) });
+
+            completed++;
+            startNext(worker);
+        });
     } catch (error) {
         printerr("could not start mutation test: " + error.message);
-        GLib.file_set_contents(target, plans[job.file].original);
-        for (let active of workers) {
-            if (active.pid)
-                run(["kill", "-TERM", String(active.pid)], null);
-        }
-        run(["rm", "-rf", work], null);
-        System.exit(2);
+        abandon(2);
     }
-
-    worker.pid = spawned[1];
-    GLib.child_watch_add(GLib.PRIORITY_DEFAULT, worker.pid, function (pid, status) {
-        GLib.spawn_close_pid(pid);
-        worker.pid = 0;
-        GLib.file_set_contents(target, plans[job.file].original);
-
-        /* Every case still runs before a survivor is recorded. A killed
-         * mutant stops at its first failure, after the cases most likely to
-         * reach this library have been moved to the front. */
-        if (status === 0)
-            plans[job.file].survived.push({ mutant: job.mutant, order: job.order });
-        else
-            plans[job.file].killed++;
-
-        completed++;
-        startNext(worker);
-    });
 }
 
 /* Do not leave timeout/CJS descendants behind when an interactive run is
  * cancelled. GNU timeout forwards TERM to the command it supervises. */
 function interrupted(signal) {
-    for (let worker of workers) {
-        if (worker.pid)
-            run(["kill", "-TERM", String(worker.pid)], null);
-    }
-    run(["rm", "-rf", work], null);
-    System.exit(128 + signal);
+    abandon(128 + signal);
+    return GLib.SOURCE_REMOVE;
 }
 
 let signalSources = [];
@@ -441,26 +462,26 @@ if (workerCount > 0) {
 
 run(["rm", "-rf", work], null);
 
-let totals = { killed: 0, survived: 0 };
-let survivors = [];
+let all = [];
 for (let file of files) {
     let plan = plans[file];
-    plan.survived.sort((a, b) => a.order - b.order);
-    totals.killed += plan.killed;
-    totals.survived += plan.survived.length;
-    for (let survivor of plan.survived)
-        survivors.push({ file: file, mutant: survivor.mutant });
+    plan.results.sort((a, b) => a.order - b.order);
+    for (let result of plan.results)
+        all.push(Object.assign({ file: file }, result));
 
     if (!quiet) {
-        let score = plan.candidates.length === 0 ? 100
-            : Math.round(plan.killed / plan.candidates.length * 1000) / 10;
-        print(file + "  " + score + "%  " + plan.killed + " of " +
-              plan.candidates.length + " caught");
+        let counts = MutationRun.tally(plan.results.map(result => result.outcome));
+        print(file + "  " + Measure.figure(Measure.percentage(counts.killed, counts.answered)) +
+              "  " + counts.killed + " of " + counts.answered + " caught" +
+              (counts.timeout + counts.error === 0 ? ""
+                  : ", " + (counts.timeout + counts.error) + " without an answer"));
     }
 }
 
-let total = totals.killed + totals.survived;
-let score = total === 0 ? 100 : Math.round(totals.killed / total * 1000) / 10;
+let totals = MutationRun.tally(all.map(result => result.outcome));
+let total = totals.answered;
+let score = Measure.percentage(totals.killed, total);
+let survivors = all.filter(result => result.outcome === "survived");
 
 let unmutated = Sources.unreached(allSources(), files);
 let unmutatedLines = Sources.totalLines(unmutated);
@@ -472,22 +493,42 @@ if (!quiet && unmutated.length > 0) {
         print("           " + entry);
 }
 
-if (survivors.length > 0) {
+function described(result) {
+    return result.file + ":" + result.mutant.line + "  " + result.mutant.from + " -> " +
+        (result.mutant.to === "" ? "(dropped)" : result.mutant.to);
+}
+
+let unanswered = all.filter(result => result.outcome === "timeout" ||
+                                      result.outcome === "error");
+if (survivors.length > 0 || unanswered.length > 0) {
     printerr("");
-    for (let survivor of survivors) {
-        printerr("  survived  " + survivor.file + ":" + survivor.mutant.line + "  " +
-                 survivor.mutant.from + " -> " +
-                 (survivor.mutant.to === "" ? "(dropped)" : survivor.mutant.to));
+    for (let survivor of survivors)
+        printerr("  survived  " + described(survivor));
+    for (let result of unanswered) {
+        printerr((result.outcome === "timeout" ? "  timed out " : "  no answer ") +
+                 described(result));
     }
 }
 
-if (score < minimum) {
+/* A runner that could not answer about a mutant is a broken run, not a
+ * finding about the suite, whatever the score of the rest. */
+if (totals.error > 0) {
     printerr("");
-    printerr("mutants FAIL " + score + "% caught of " + total + ", under " + minimum + "%");
+    printerr("mutants FAIL the suite runner failed for " + totals.error +
+             " mutants, listed above; their results say nothing");
+    System.exit(2);
+}
+
+if (score === null || score < minimum) {
+    printerr("");
+    printerr("mutants FAIL " + Measure.figure(score) + " caught of " + total + ", under " +
+             minimum + "%");
     System.exit(1);
 }
 
 print("mutants ok   " + score + "% of " + total + " caught, " +
       survivors.length + " survived" +
+      (totals.timeout === 0 ? ""
+          : "; " + totals.timeout + " timed out, inconclusive and not scored") +
       (unmutated.length === 0 ? ""
           : "; " + unmutatedLines + " lines were not mutated, listed above"));

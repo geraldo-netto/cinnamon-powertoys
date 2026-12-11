@@ -127,12 +127,13 @@ function runCommand(argv, onDone, failureLog) {
             /* already gone */
         }
         process.wait_async(null, (source, result) => {
+            /* Without a cancellable the wait cannot fail; should it ever, the
+             * caller is still answered and the error reaches the log. */
             try {
                 source.wait_finish(result);
-            } catch (e) {
-                /* it exited; how is not this caller's business */
+            } finally {
+                finish("", -1);
             }
-            finish("", -1);
         });
     };
 

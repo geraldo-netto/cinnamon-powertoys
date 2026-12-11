@@ -414,3 +414,117 @@ cases["every change the menu describes is one the helper takes"] = function () {
     }
     Harness.ok(checked > 2, "only " + checked + " descriptions checked, which is too few");
 };
+
+/* A threshold is one bounded decimal number. Shell arithmetic reads a leading
+ * zero as octal, so `060` lowered a start to 43 rather than 55 and `080` was an
+ * arithmetic error nobody had worded; a number too long for the shell's
+ * integers was the same. Each is refused as a value, before any write. */
+cases["a padded or oversized charge threshold is refused before any write"] = function () {
+    for (let value of ["060", "080", "0100", "00", "99999999999999999999", "1000"]) {
+        scratch({ BAT0: { start: 70, end: 80 } }, tree => {
+            let outcome = run(tree, ["charge-threshold", value]);
+            Harness.equal(outcome.code, "invalid-value",
+                          value + " is refused as a value: " + outcome.diagnostic);
+            Harness.equal(contents(tree.supply + "/BAT0/charge_control_start_threshold"), "70",
+                          value + " lowered no start");
+            Harness.equal(contents(tree.supply + "/BAT0/charge_control_end_threshold"), "80",
+                          value + " changed no end");
+        });
+    }
+};
+
+cases["the threshold bounds are inclusive decimal numbers"] = function () {
+    for (let [value, start] of [["20", "15"], ["100", "70"]]) {
+        scratch({ BAT0: { start: 70, end: 80 } }, tree => {
+            let outcome = run(tree, ["charge-threshold", value]);
+            Harness.equal(outcome.applied, true, value + " applies: " + outcome.diagnostic);
+            Harness.equal(contents(tree.supply + "/BAT0/charge_control_end_threshold"), value,
+                          value + " is the end");
+            Harness.equal(contents(tree.supply + "/BAT0/charge_control_start_threshold"), start,
+                          value + " leaves the start at " + start);
+        });
+    }
+};
+
+/* A redirection on `exec` that fails ends a POSIX shell outright: dash exited
+ * 2 with nothing on stderr, before the helper could say why. The lock is the
+ * first thing the helper opens, so its failure has to be a structured line. */
+cases["a lock that cannot be opened is reported before any write"] = function () {
+    scratch({ BAT0: { start: 70, end: 80 } }, tree => {
+        tree.source = tree.source.replace(/^LOCK_FILE=.*$/m,
+            "LOCK_FILE=\"" + tree.directory + "/missing/lock\"");
+        let outcome = run(tree, ["charge-threshold", 60]);
+        Harness.equal(outcome.code, "unavailable",
+                      "the unopenable lock is a structured failure: " + outcome.diagnostic);
+        Harness.ok(String(outcome.diagnostic).indexOf("lock") >= 0,
+                   "which names the lock: " + outcome.diagnostic);
+        Harness.equal(contents(tree.supply + "/BAT0/charge_control_start_threshold"), "70",
+                      "no start was written");
+        Harness.equal(contents(tree.supply + "/BAT0/charge_control_end_threshold"), "80",
+                      "and no end");
+    });
+};
+
+/* A catchable termination between two writes of one plan. The helper's own
+ * process receives it right after the write to `after` succeeds. */
+function interrupted(tree, args, after, refusals) {
+    /* A replacer function, because a replacement string reads `$$` as `$`. */
+    let source = tree.source.replace(/try_write\(\) \{[\s\S]*?\n\}/, () =>
+        "try_write() {\n" +
+        "    write_target=$1\n" +
+        "    write_value=$2\n" +
+        (refusals || []).map(refusal =>
+            "    if [ \"$write_target\" = \"" + refusal.path + "\" ] && " +
+            "[ \"$write_value\" = \"" + refusal.value + "\" ]; then return 1; fi\n").join("") +
+        "    ( printf '%s\\n' \"$write_value\" > \"$write_target\" ) 2>/dev/null || return 1\n" +
+        "    if [ \"$write_target\" = \"" + after + "\" ] && [ ! -e \"" +
+            tree.directory + "/signalled\" ]; then\n" +
+        "        : > \"" + tree.directory + "/signalled\"\n" +
+        "        kill -TERM $$\n" +
+        "    fi\n" +
+        "}");
+    return run(Object.assign({}, tree, { source: source }), args);
+}
+
+cases["an interruption between charge writes restores the earlier write"] = function () {
+    scratch({ BAT0: { start: 70, end: 90 } }, tree => {
+        let start = tree.supply + "/BAT0/charge_control_start_threshold";
+        let outcome = interrupted(tree, ["charge-threshold", 60], start);
+        Harness.equal(GLib.file_test(tree.directory + "/signalled", GLib.FileTest.EXISTS),
+                      true, "the interruption was delivered");
+        Harness.equal(outcome.code, "change-failed-restored",
+                      "the interrupted plan is reported as restored: " + outcome.diagnostic);
+        Harness.ok(String(outcome.diagnostic).indexOf("interrupted") >= 0,
+                   "and says it was interrupted: " + outcome.diagnostic);
+        Harness.equal(contents(start), "70", "the lowered start is restored");
+        Harness.equal(contents(tree.supply + "/BAT0/charge_control_end_threshold"), "90",
+                      "the end was never written");
+    });
+};
+
+cases["an interruption after the last write still undoes the whole plan"] = function () {
+    scratch({ BAT0: { start: 70, end: 90 } }, tree => {
+        let end = tree.supply + "/BAT0/charge_control_end_threshold";
+        let outcome = interrupted(tree, ["charge-threshold", 60], end);
+        Harness.equal(outcome.code, "change-failed-restored",
+                      "the interrupted plan is restored: " + outcome.diagnostic);
+        Harness.equal(contents(tree.supply + "/BAT0/charge_control_start_threshold"), "70",
+                      "the start is restored");
+        Harness.equal(contents(end), "90", "and the end");
+    });
+};
+
+cases["an interrupted plan whose restoration is refused says so"] = function () {
+    scratch({ BAT0: { start: 70, end: 90 } }, tree => {
+        let start = tree.supply + "/BAT0/charge_control_start_threshold";
+        let outcome = interrupted(tree, ["charge-threshold", 60], start,
+                                  [{ path: start, value: "70" }]);
+        Harness.equal(outcome.code, "rollback-failed",
+                      "the partial state is reported as such: " + outcome.diagnostic);
+        Harness.ok(String(outcome.diagnostic).indexOf(start) >= 0,
+                   "naming the node left changed: " + outcome.diagnostic);
+        Harness.equal(contents(start), "55", "which is the state the report describes");
+        Harness.equal(contents(tree.supply + "/BAT0/charge_control_end_threshold"), "90",
+                      "with the end never written");
+    });
+};
