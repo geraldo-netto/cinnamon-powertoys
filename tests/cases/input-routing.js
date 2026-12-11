@@ -228,3 +228,34 @@ cases["a router with no ports at all does not throw"] = function () {
     router.stepBrightness(1);
     router.cancel();
 };
+
+cases["notches gathered for one action stay with it when the setting changes"] = function () {
+    /*
+     * The gatherer kept one count and replaced only what to do with it, so a
+     * brightness notch followed by a profile notch inside one window came out
+     * as two profile steps and no brightness at all.
+     */
+    let it = rig();
+    it.router.onScroll(null, wheel("up"));
+    it.log.scrollAction = "profile";
+    it.router.onScroll(null, wheel("up"));
+    it.clock.settle();
+    Harness.deepEqual(it.log.brightness, [["screen", 1]], "the brightness notch moved the screen");
+    Harness.deepEqual(it.log.steps, [1], "and the profile notch stepped the profile once");
+
+    it.log.scrollAction = "brightness";
+    it.router.onScroll(null, wheel("down"));
+    it.router.onScroll(null, wheel("down"));
+    it.clock.settle();
+    Harness.deepEqual(it.log.brightness, [["screen", 1], ["screen", -2]],
+                      "a later flick starts from nothing");
+    Harness.deepEqual(it.log.steps, [1], "and leaves the profile alone");
+
+    it.router.onScroll(null, wheel("up"));
+    it.log.scrollAction = "profile";
+    it.router.onScroll(null, wheel("up"));
+    it.router.cancel();
+    it.clock.settle();
+    Harness.equal(it.clock.outstanding(), 0, "teardown drops both pending counts");
+    Harness.deepEqual(it.log.steps, [1], "so neither is applied");
+};

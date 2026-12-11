@@ -18,6 +18,7 @@
 
 const Backlight = require("./lib/backlight.js");
 const Input = require("./lib/input.js");
+const Log = require("./lib/log.js");
 const ScrollGatherer = require("./lib/scroll-gatherer.js");
 
 const InputRouter = class InputRouter {
@@ -55,18 +56,17 @@ const InputRouter = class InputRouter {
         this._stepProfile = ports.stepProfile || function () {};
         this._cycleProfile = ports.cycleProfile || function () {};
 
-        /* What to do with the settled count is decided when it settles, not
-         * when the flick starts: the gatherer counts notches and knows nothing
-         * about what they are for. */
-        this._apply = null;
-        this._scroll = new ScrollGatherer.ScrollGatherer({
-            settleMs: ports.settleMs || ScrollGatherer.SETTLE_MS,
-            timers: ports.timers,
-            apply: steps => {
-                if (this._apply)
-                    this._apply(steps);
-            },
-        });
+        /*
+         * One count per action. A single gatherer kept one count and only
+         * replaced what to do with it, so a brightness notch followed by a
+         * profile notch inside one window - the setting switched between
+         * them - came out as two profile steps and no brightness. Which
+         * screen a brightness count lands on is still decided when it
+         * settles; see stepBrightness.
+         */
+        this._settleMs = ports.settleMs || ScrollGatherer.SETTLE_MS;
+        this._timers = ports.timers;
+        this._gatherers = new Map();
     }
 
     /*
@@ -89,10 +89,10 @@ const InputRouter = class InputRouter {
          * say it had changed. */
         switch (Input.wheelAction(this._scrollAction(), this.capabilities())) {
             case "brightness":
-                this._gather(amount, notches => this.stepBrightness(notches));
+                this._gather("brightness", amount, notches => this.stepBrightness(notches));
                 return this._stop;
             case "profile":
-                this._gather(amount, notches => this._stepProfile(notches));
+                this._gather("profile", amount, notches => this._stepProfile(notches));
                 return this._stop;
             default:
                 return this._propagate;
@@ -156,12 +156,21 @@ const InputRouter = class InputRouter {
      * when the applet leaves the panel is dropped rather than applied to a
      * control that is being taken apart. */
     cancel() {
-        this._scroll.cancel();
-        this._apply = null;
+        for (let gatherer of this._gatherers.values())
+            Log.release("a gathered flick", () => gatherer.cancel());
+        this._gatherers.clear();
     }
 
-    _gather(step, apply) {
-        this._apply = apply;
-        this._scroll.gather(step);
+    _gather(action, step, apply) {
+        let gatherer = this._gatherers.get(action);
+        if (!gatherer) {
+            gatherer = new ScrollGatherer.ScrollGatherer({
+                settleMs: this._settleMs,
+                timers: this._timers,
+                apply: apply,
+            });
+            this._gatherers.set(action, gatherer);
+        }
+        gatherer.gather(step);
     }
 };
