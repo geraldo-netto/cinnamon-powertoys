@@ -269,7 +269,7 @@ jobs:
           test -x "$unpacked/$uuid/files/$uuid/powertoys-helper"
 
           # Nothing from the development tree may have travelled with it.
-          for unwanted in todo.md AGENTS.md Makefile tools tests polkit udev; do
+          for unwanted in TODO.md todo.md AGENTS.md Makefile tools tests polkit udev; do
             test ! -e "$unpacked/$uuid/$unwanted" || {
               echo "the archive ships $unwanted"; exit 1; }
           done

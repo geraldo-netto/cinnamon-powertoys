@@ -55,7 +55,7 @@ unwanted=$(find "$XLET_DIR" \
     \( -type d \( -name .git -o -name .github -o -name .coverage \
         -o -name build -o -name dist -o -name node_modules \
         -o -name test -o -name tests -o -name __pycache__ \) \
-    -o -type f \( -name AGENTS.md -o -name todo.md -o -name package.json \
+    -o -type f \( -name AGENTS.md -o -iname todo.md -o -name package.json \
         -o -name package-lock.json -o -name '*.pyc' -o -name '*.test.js' \
         -o -name '*.spec.js' \) \) -print -quit)
 [ -z "$unwanted" ] || fail "development artifact in runtime payload: $unwanted"

@@ -258,6 +258,28 @@ cases["a release cannot be cut from a tree the checks reject"] = function () {
     });
 };
 
+cases["a payload carrying the ledger is refused before anything is packaged"] = function () {
+    temporary(directory => {
+        let copy = directory + "/tree";
+        GLib.mkdir_with_parents(copy, 0o755);
+        let copied = Harness.settle(done => Privileged._spawn(
+            ["sh", "-c",
+             'cd "$1" && cp -R files polkit tools info.json README.md screenshot.png "$2"',
+             "tree-copy", root(), copy],
+            (status, stderr) => done({ status: status, stderr: stderr })), "the tree copy");
+        Harness.equal(copied.status, 0, "the tree was copied: " + copied.stderr);
+        GLib.file_set_contents(copy + "/files/" + UUID + "/lib/TODO.md", "ledger\n");
+        let output = directory + "/dist";
+        let result = build(output, { root: copy });
+        Harness.ok(result.status !== 0, "the build refuses the tree: " + result.stderr);
+        Harness.equal(GLib.file_test(output, GLib.FileTest.EXISTS) &&
+                      Gio_children(output).length > 0, false, "and wrote nothing");
+    });
+    let workflow = Harness.readFile(root() + "/.github/workflows/check.yml");
+    Harness.ok(/for unwanted in [^\n]*\bTODO\.md\b/.test(workflow),
+               "the packaging job's guard names TODO.md too");
+};
+
 cases["the release target and its job are wired to the tool"] = function () {
     let makefile = Harness.readFile(root() + "/Makefile");
     Harness.ok(makefile.indexOf("PACKAGE_TOOL := tools/build-package.py") >= 0,

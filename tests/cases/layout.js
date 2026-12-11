@@ -119,6 +119,11 @@ cases["development artifacts anywhere in the payload are refused"] = function ()
      * further down that a shallower check walks straight past. */
     refuses("a todo file under lib/", (tree, xlet) =>
         GLib.file_set_contents(xlet + "/lib/todo.md", "not shipped\n"));
+    /* The ledger this repository actually keeps is TODO.md. */
+    refuses("the repository's TODO.md under lib/", (tree, xlet) =>
+        GLib.file_set_contents(xlet + "/lib/TODO.md", "not shipped\n"));
+    refuses("a TODO.md at the payload's top level", (tree, xlet) =>
+        GLib.file_set_contents(xlet + "/TODO.md", "not shipped\n"));
     refuses("a test directory under ui/", (tree, xlet) => {
         GLib.mkdir_with_parents(xlet + "/ui/tests", 0o755);
         GLib.file_set_contents(xlet + "/ui/tests/keep", "");
