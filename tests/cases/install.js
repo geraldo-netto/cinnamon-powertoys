@@ -882,3 +882,59 @@ cases["a claimed lock that another process holds is refused"] = function () {
                         GLib.SpawnFlags.SEARCH_PATH, null);
     }
 };
+
+cases["a staged lifecycle leaves no deployment state and nothing else changed"] = function () {
+    realTree(tree => {
+        let parent = tree.stage + "/share/cinnamon/applets";
+        let lock = parent + "/." + UUID + ".deployment.lock";
+        let neighbour = parent + "/other@example/applet.js";
+        let domain = tree.stage + "/share/locale/fr/LC_MESSAGES/other.mo";
+        GLib.mkdir_with_parents(GLib.path_get_dirname(neighbour), 0o755);
+        GLib.mkdir_with_parents(GLib.path_get_dirname(domain), 0o755);
+        GLib.file_set_contents(neighbour, "another applet\n");
+        GLib.file_set_contents(domain, "another domain\n");
+
+        let installed = stagedRun(tree, "install.sh", "/share");
+        Harness.equal(installed.status, 0, "the staged install completes: " + installed.stderr);
+        Harness.equal(GLib.file_test(lock, GLib.FileTest.EXISTS), false,
+                      "the install left no lock in the payload");
+        let removed = stagedRun(tree, "tools/uninstall.sh", "/share");
+        Harness.equal(removed.status, 0, "the staged uninstall completes: " + removed.stderr);
+        Harness.equal(GLib.file_test(parent + "/" + UUID, GLib.FileTest.EXISTS), false,
+                      "the applet is removed");
+        Harness.equal(GLib.file_test(lock, GLib.FileTest.EXISTS), false,
+                      "and the uninstall left no lock either");
+        Harness.equal(read(neighbour), "another applet", "another applet is untouched");
+        Harness.equal(read(domain), "another domain", "and so is another domain's catalogue");
+    });
+};
+
+cases["a staged uninstall leaves a concurrent holder's lock alone"] = function () {
+    realTree(tree => {
+        Harness.equal(stagedRun(tree, "install.sh", "/share").status, 0,
+                      "the staged install completes");
+        let target = tree.stage + "/share/cinnamon/applets/" + UUID;
+        let lock = tree.stage + "/share/cinnamon/applets/." + UUID + ".deployment.lock";
+        let ready = tree.directory + "/ready";
+        let outcome = Harness.settle(done => Privileged._spawn(
+            ["sh", "-c",
+             "set -eu; . \"$1/tools/deployment-lock.sh\"\n" +
+             "( acquire_deployment_lock \"$2\"; : > \"$3\"; sleep 1 ) &\n" +
+             "while [ ! -f \"$3\" ]; do sleep 0.01; done\n" +
+             "status=0\n" +
+             "env -u POWERTOYS_DEPLOYMENT_LOCK_HELD DESTDIR=\"$4\" PREFIX=/share " +
+             "sh \"$1/tools/uninstall.sh\" 9>&- || status=$?\n" +
+             "[ -e \"$5\" ] && echo lock-present\n" +
+             "wait\n" +
+             "exit \"$status\"",
+             "concurrent-uninstall", tree.source, target, ready, tree.stage, lock],
+            (status, stderr, stdout) => done({ status: status, stderr: stderr,
+                                               stdout: (stdout || "").trim() })),
+        "a staged uninstall against a held lock");
+        Harness.ok(outcome.status !== 0, "the uninstall is excluded");
+        Harness.ok(outcome.stderr.indexOf("another deployment operation owns") >= 0,
+                   "and says why: " + outcome.stderr);
+        Harness.equal(outcome.stdout, "lock-present", "the holder's lock file was not removed");
+        Harness.equal(read(target + "/applet.js"), "new applet.js", "nor was the applet");
+    });
+};

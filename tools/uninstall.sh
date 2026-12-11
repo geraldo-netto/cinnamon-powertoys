@@ -240,6 +240,13 @@ fi
 if ! rm -rf -- "$TRANSLATION_BACKUP"; then
     echo "warning: applet removed, but translation backup remains at $TRANSLATION_BACKUP" >&2
 fi
+# The staged install's contract: a package image has no live applet for the
+# lock to protect, so once this run has committed its lock file is the one
+# thing it would leave in the image. Removed last, after every concurrent run
+# was already excluded; the open descriptor keeps this one's hold until exit.
+if [ -n "${DESTDIR:-}" ]; then
+    rm -f -- "$TARGET_PARENT/.$UUID.deployment.lock"
+fi
 echo "removed $TARGET_DIR"
 
 # What this cannot remove, it names.
