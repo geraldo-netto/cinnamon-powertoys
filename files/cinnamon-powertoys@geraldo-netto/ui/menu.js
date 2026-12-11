@@ -304,11 +304,15 @@ class MenuPresenter {
         this._cpuGroup = this._performanceColumn.group(_("Processor"));
         let menu = this._cpuGroup.menu;
 
-        /* The switch carries its own read-only mode, so unlike the two lists
-         * below it needs no second widget: insensitive still shows the state. */
+        /* The switch carries its own read-only mode: insensitive still shows
+         * the state. What it cannot show is a state nobody could read, so that
+         * is a reading row instead; see Reading.boostView. */
         this._boostSwitch = new PopupMenu.PopupSwitchMenuItem(_("Turbo boost"), false);
         this._boostSwitch.connect("toggled", (item, state) => this._actions.setBoost(state));
         menu.addMenuItem(this._boostSwitch);
+        this._boostUnknownRow = new InfoRow(_("Turbo boost"), _("Unknown"));
+        this._boostUnknownRow.actor.hide();
+        menu.addMenuItem(this._boostUnknownRow);
 
         /*
          * The governor and the energy preference, where they are anybody's to
@@ -558,16 +562,17 @@ class MenuPresenter {
         this._energyControl.sync(data.cpu.energyPreferences, data.cpu.energyPreference,
                                  editable, !owned);
 
-        this._boostSwitch.actor.visible = data.cpu.boostSupported;
-        if (data.cpu.boostSupported) {
-            if (data.cpu.boostEnabled !== null)
-                this._boostSwitch.setToggleState(data.cpu.boostEnabled);
-            this._boostSwitch.setSensitive(editable);
+        let boost = Reading.boostView(data.cpu, editable);
+        this._boostSwitch.actor.visible = boost.toggle;
+        if (boost.toggle) {
+            this._boostSwitch.setToggleState(boost.state);
+            this._boostSwitch.setSensitive(boost.sensitive);
         }
+        this._boostUnknownRow.actor.visible = boost.unknown;
 
         /* Under a daemon that owns cpufreq, and on a machine with no turbo
          * switch, this group has nothing left in it to head. */
-        if (!this._boostSwitch.actor.visible && !this._governorControl.visible &&
+        if (!boost.toggle && !boost.unknown && !this._governorControl.visible &&
             !this._energyControl.visible)
             this._cpuGroup.setVisible(false);
     }

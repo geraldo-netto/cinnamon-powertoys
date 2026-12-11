@@ -112,6 +112,23 @@ function profileOwnsGovernor(data) {
            data.profile.backend !== Backends.PLATFORM_BACKEND;
 }
 
+/*
+ * The turbo switch, or what stands in for it.
+ *
+ * A switch always shows a position, so a supported boost control whose state
+ * could not be read used to keep the last position it was given - live and
+ * clickable, asserting a state nobody could check and offering to flip it from
+ * there. Unknown is said in words instead, with nothing to toggle, until a
+ * read answers again.
+ */
+function boostView(cpu, editable) {
+    if (!cpu.boostSupported)
+        return { toggle: false, state: null, sensitive: false, unknown: false };
+    if (cpu.boostEnabled === null)
+        return { toggle: false, state: null, sensitive: false, unknown: true };
+    return { toggle: true, state: cpu.boostEnabled, sensitive: !!editable, unknown: false };
+}
+
 /* Daemon profiles are ordinary session D-Bus writes. The ACPI fallback is a
  * root-owned sysfs node and follows the user's privileged-control setting. */
 function profileCanChange(data, privileged) {

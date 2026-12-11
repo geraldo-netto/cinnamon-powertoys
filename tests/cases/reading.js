@@ -436,3 +436,38 @@ cases["one graphics card on its own is still the machine's power figure"] = func
     let none = Reading.pickPower(null, null, [{ kind: "battery", watts: 9 }]);
     Harness.equal(none.watts, null, "and a meter that is not a card is not the machine");
 };
+
+cases["an unreadable turbo state is no switch until it can be read"] = function () {
+    /*
+     * A supported boost control that went unreadable kept its switch at the
+     * last value read, live and clickable: a claim about the processor nobody
+     * could check, offering to flip it from a state it might not be in.
+     */
+    let cpu = enabled => ({ boostSupported: true, boostEnabled: enabled });
+    Harness.deepEqual(Reading.boostView(cpu(true), true),
+                      { toggle: true, state: true, sensitive: true, unknown: false },
+                      "a read state is a switch at that state");
+    Harness.deepEqual(Reading.boostView(cpu(null), true),
+                      { toggle: false, state: null, sensitive: false, unknown: true },
+                      "an unreadable one is said to be unknown, with nothing to toggle");
+    Harness.deepEqual(Reading.boostView(cpu(false), true),
+                      { toggle: true, state: false, sensitive: true, unknown: false },
+                      "and the next valid read brings the switch back at what was read");
+    Harness.deepEqual(Reading.boostView(cpu(true), false).sensitive, false,
+                      "a switch that may not be changed is shown insensitive");
+    Harness.deepEqual(Reading.boostView({ boostSupported: false, boostEnabled: null }, true),
+                      { toggle: false, state: null, sensitive: false, unknown: false },
+                      "and a machine without the control shows neither");
+};
+
+cases["the menu draws the turbo control the view describes"] = function () {
+    /* The widgets need a stage; what is held here is that the menu applies
+     * the decision above rather than one of its own. */
+    let source = Harness.shellSource();
+    Harness.ok(source.indexOf("let boost = Reading.boostView(data.cpu, editable);") >= 0,
+               "the menu asks the view");
+    Harness.ok(source.indexOf("this._boostSwitch.actor.visible = boost.toggle;") >= 0,
+               "shows the switch only where there is a state to toggle");
+    Harness.ok(source.indexOf("this._boostUnknownRow.actor.visible = boost.unknown;") >= 0,
+               "and the unknown reading where there is not");
+};
