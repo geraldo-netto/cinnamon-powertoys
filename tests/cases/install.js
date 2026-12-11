@@ -31,7 +31,8 @@ function scratch(options, body) {
     let target = parent + "/" + UUID;
     GLib.mkdir_with_parents(applet, 0o755);
     GLib.mkdir_with_parents(tools, 0o755);
-    GLib.mkdir_with_parents(options.firstInstall ? parent : target, 0o755);
+    let checkout = directory + "/checkout";
+    GLib.mkdir_with_parents(options.firstInstall || options.symlinked ? parent : target, 0o755);
     try {
         GLib.file_set_contents(source + "/install.sh",
                                Harness.readFile(Harness.testsDir() + "/../install.sh"));
@@ -72,6 +73,13 @@ function scratch(options, body) {
             GLib.mkdir_with_parents(applet + "/ui", 0o755);
         }
 
+        /* A development install: the live applet is a link to a checkout. */
+        if (options.symlinked) {
+            GLib.mkdir_with_parents(checkout, 0o755);
+            GLib.spawn_sync(null, ["ln", "-s", checkout, target], null,
+                            GLib.SpawnFlags.SEARCH_PATH, null);
+            options.checkout = checkout;
+        }
         if (!options.firstInstall) {
             GLib.file_set_contents(target + "/marker", "old\n");
             GLib.file_set_contents(target + "/stylesheet.css", "old css\n");
@@ -102,7 +110,7 @@ function scratch(options, body) {
 
         let path = GLib.getenv("PATH") || "/usr/bin:/bin";
         if (options.rmdirStatus || options.signalPublish || options.failedReload ||
-                options.mismatchedReload || options.evalRefused ||
+                options.mismatchedReload || options.evalRefused || options.symlinked ||
                 options.runningQueryFailure || options.interruptAt ||
                 options.uninstallRuntime || options.uninstallQueryFailure ||
                 options.uninstallThemeFailure) {
@@ -199,6 +207,31 @@ function scratch(options, body) {
                     "esac\n");
                 GLib.chmod(bin + "/gdbus", 0o700);
                 options.reloadState = state;
+            }
+            /* Cinnamon reports the directory it found the applet in, which
+             * is the link itself while the target is one. `failedReloads`
+             * reloads in a row leave no instance behind. */
+            if (options.symlinked) {
+                let reloads = directory + "/reloads";
+                GLib.file_set_contents(reloads, "0\n");
+                GLib.file_set_contents(bin + "/gdbus",
+                    "#!/bin/sh\n" +
+                    "case \"$*\" in\n" +
+                    "  *GetRunningXletUUIDs*)\n" +
+                    "    echo \"(['" + UUID + "'],)\";;\n" +
+                    "  *ReloadXlet*)\n" +
+                    "    echo $(($(cat '" + reloads + "') + 1)) > '" + reloads + "';;\n" +
+                    "  *_changeTheme*)\n" +
+                    "    echo \"(true, '')\";;\n" +
+                    "  *Eval*)\n" +
+                    "    count=$(cat '" + reloads + "')\n" +
+                    "    if [ \"$count\" -ge 1 ] && [ \"$count\" -le " +
+                        (options.failedReloads || 0) + " ]; then\n" +
+                    "      echo \"(true, 'null')\"\n" +
+                    "    else echo \"(true, '\\\"" + target + "\\\"')\"; fi;;\n" +
+                    "esac\n");
+                GLib.chmod(bin + "/gdbus", 0o700);
+                options.reloads = reloads;
             }
             /* A live session that loads whatever is at the target when asked
              * to reload, recording which generation that was, and an
@@ -689,6 +722,40 @@ cases["an upgrade interrupted during the theme reload restores the theme"] = fun
         Harness.equal(read(options.themes), "2",
                       "the theme was reloaded again over the restored stylesheet");
         Harness.equal(read(options.loaded), "old", "Cinnamon runs the previous applet");
+    });
+};
+
+/* The replacement is verified against where it was published, the rollback
+ * against where the previous applet lived: with a linked development install
+ * those are two different directories. */
+cases["a linked applet is upgraded and verified at its new directory"] = function () {
+    let options = { symlinked: true };
+    scratch(options, tree => {
+        let outcome = install(tree, true);
+        Harness.equal(outcome.status, 0,
+                      "the replacement loaded from its own directory is accepted: " +
+                      outcome.stderr);
+        Harness.equal(GLib.file_test(tree.target, GLib.FileTest.IS_SYMLINK), false,
+                      "the link was replaced by the published directory");
+        Harness.equal(read(tree.target + "/applet.js"), "new applet.js", "with the new applet");
+        Harness.equal(outcome.stdout.indexOf("could not be checked"), -1,
+                      "and its source was verified");
+        Harness.equal(read(options.checkout + "/marker"), "old",
+                      "the checkout the link pointed at is untouched");
+        Harness.equal(read(options.reloads), "1", "one reload was enough");
+    });
+};
+
+cases["a linked applet's rollback is verified at the checkout"] = function () {
+    let options = { symlinked: true, failedReloads: 1 };
+    scratch(options, tree => {
+        let outcome = install(tree, true);
+        Harness.ok(outcome.status !== 0, "the replacement that did not start fails");
+        Harness.equal(GLib.file_test(tree.target, GLib.FileTest.IS_SYMLINK), true,
+                      "the link is restored");
+        Harness.equal(read(tree.target + "/marker"), "old", "to the checkout");
+        Harness.ok(outcome.stderr.indexOf("Restored and reloaded") >= 0,
+                   "and the reloaded previous applet is verified there: " + outcome.stderr);
     });
 };
 

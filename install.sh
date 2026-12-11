@@ -375,10 +375,18 @@ fi
 
 # Reloading only works once the applet is enabled on a panel; on a first
 # install the call fails and the instructions below apply.
+#
+# The replacement is verified against where it was published, not against
+# where the target pointed before: a linked development install resolved to
+# its checkout, and the directory that replaced the link does not. The
+# previous generation keeps TARGET_SOURCE for its rollback.
+REPLACEMENT_SOURCE=$(python3 -c \
+    'import os, sys; print(os.path.realpath(sys.argv[1]))' "$TARGET_DIR" 2>/dev/null) ||
+    REPLACEMENT_SOURCE=
 reloaded=no
 verified=no
 reload_status=0
-reload_and_verify "$TARGET_SOURCE" || reload_status=$?
+reload_and_verify "$REPLACEMENT_SOURCE" || reload_status=$?
 case "$reload_status" in
     0) reloaded=yes; verified=yes ;;
     3) reloaded=yes ;;
