@@ -673,6 +673,25 @@ const BacklightControl = class BacklightControl {
     }
 
     /*
+     * Where this backlight is going, when that is known.
+     *
+     * The value of the last absolute write still to answer; the daemon's last
+     * word when nothing is pending; null when a step or a toggle is pending,
+     * since only the daemon knows where that lands. A slider compares a drag
+     * with this rather than with percentage, which does not move until the
+     * daemon answers: dragged to 70 and back to 50 inside one round trip, the
+     * return to 50 looked like no change and the backlight stayed at 70.
+     */
+    get target() {
+        let pending = [this._mutation].concat(this._mutationQueue)
+            .filter(operation => operation && !operation.failureOutcome);
+        if (pending.length === 0)
+            return this.percentage;
+        let last = pending[pending.length - 1];
+        return last.type === "set" ? last.value : null;
+    }
+
+    /*
      * Every call here answers its caller exactly once, whatever happened.
      *
      * That is not politeness, it is the contract this class shares with

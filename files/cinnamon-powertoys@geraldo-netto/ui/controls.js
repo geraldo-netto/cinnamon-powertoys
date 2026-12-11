@@ -22,7 +22,7 @@ const Tooltips = imports.ui.tooltips;
 const Format = require("./lib/format.js");
 const Input = require("./lib/input.js");
 const KeyedList = require("./lib/keyed-list.js");
-const ScrollGatherer = require("./lib/scroll-gatherer.js");
+const SliderInput = require("./lib/slider-input.js");
 const Translate = require("./lib/gettext.js");
 const Rows = require("./ui/rows.js");
 
@@ -306,9 +306,8 @@ class SegmentedControl extends PopupMenu.PopupBaseMenuItem {
     }
 }
 
-/* Brightness moves in steps a panel can actually show; asking for every value
- * the pointer passes over would be a D-Bus call per motion event. */
-const BACKLIGHT_STEP = 5;
+/* The step lib/slider-input.js moves in, announced to assistive technology. */
+const BACKLIGHT_STEP = SliderInput.STEP;
 
 /*
  * A backlight as a menu row: an icon, whose screen it is, the slider, and the
@@ -361,9 +360,9 @@ class BacklightSlider extends PopupMenu.PopupSliderMenuItem {
         this._control = control;
         this._name = label;
         this._seeking = false;
-        this._scroll = new ScrollGatherer.ScrollGatherer({
-            settleMs: ScrollGatherer.SETTLE_MS,
-            apply: steps => this._control.stepBy(steps, () => this.sync()),
+        this._input = new SliderInput.SliderInput(control, {
+            showValue: () => this._showValue(),
+            sync: () => this.sync(),
         });
         this.actor.hide();
 
@@ -422,15 +421,8 @@ class BacklightSlider extends PopupMenu.PopupSliderMenuItem {
 
         this.connect("drag-begin", () => { this._seeking = true; });
         this.connect("drag-end", () => { this._seeking = false; });
-        this.connect("value-changed", (item, value) => this._onDragged(value));
-        this.actor.connect("destroy", () => this._scroll.cancel());
-    }
-
-    _onDragged(value) {
-        let wanted = Math.round(value * 100 / BACKLIGHT_STEP) * BACKLIGHT_STEP;
-        if (wanted === this._control.percentage)
-            return;
-        this._control.setPercentage(wanted, () => this._showValue());
+        this.connect("value-changed", (item, value) => this._input.drag(value));
+        this.actor.connect("destroy", () => this._input.destroy());
     }
 
     /* A DDC bus is the stable identity of a row, but the monitor on that bus
@@ -439,6 +431,7 @@ class BacklightSlider extends PopupMenu.PopupSliderMenuItem {
      * entry before drawing its latest value. */
     adopt(label, control) {
         this._control = control;
+        this._input.adopt(control);
         this._name = label;
         this._label.set_text(label);
         this.actor.set_accessible_name(Translate.interpolate(
@@ -480,7 +473,7 @@ class BacklightSlider extends PopupMenu.PopupSliderMenuItem {
         if (amount === 0)
             return Clutter.EVENT_PROPAGATE;
 
-        this._scroll.gather(amount);
+        this._input.scroll(amount);
         return Clutter.EVENT_STOP;
     }
 }

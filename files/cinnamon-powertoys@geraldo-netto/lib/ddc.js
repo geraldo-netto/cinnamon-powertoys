@@ -213,6 +213,8 @@ const DdcMonitor = class DdcMonitor {
         this._busy = false;
         /* The one value asked for while that was true. See setPercentage. */
         this._held = null;
+        /* The value of the write on the bus, until it answers. See target. */
+        this._writing = null;
     }
 
     /* Kept across a re-detection when this is still the same physical monitor:
@@ -359,6 +361,7 @@ const DdcMonitor = class DdcMonitor {
         }
 
         this._busy = true;
+        this._writing = wanted;
         /* setvcp speaks the monitor's raw scale, not percent. A direct write
          * before the first successful read retains the historical 0-100
          * fallback, while every monitor offered by the group has a maximum. */
@@ -367,6 +370,7 @@ const DdcMonitor = class DdcMonitor {
         this._run(["ddcutil"].concat(this._address(),
                    ["setvcp", BRIGHTNESS_FEATURE, String(raw)]), (output, status) => {
             this._busy = false;
+            this._writing = null;
             if (this.destroyed) {
                 done();
                 return;
@@ -420,15 +424,32 @@ const DdcMonitor = class DdcMonitor {
     }
 
     /*
+     * Where this monitor is going, rather than where it last said it was.
+     *
+     * The value held behind the bus, else the one on it, else the last value
+     * the monitor confirmed. percentage only moves when a write answers, so
+     * anything that computed from it while a write was out computed from the
+     * past: two notches before the first reply both asked for 45 from 40, and
+     * a slider dragged to 70 and back to 50 saw 50 as no change and left the
+     * monitor at 70.
+     */
+    get target() {
+        if (this._held)
+            return this._held.value;
+        return this._writing !== null ? this._writing : this.percentage;
+    }
+
+    /*
      * Several notches at once, as one write rather than one write per notch.
      *
      * A monitor answers in tenths of a second and a second write while the
      * first is in flight is refused, so a flick sent one notch at a time
      * arrived as one notch and the rest were dropped on the floor. The wheel
-     * gathers the flick and this applies the total.
+     * gathers the flick and this applies the total, from wherever the monitor
+     * is already going.
      */
     stepBy(notches, onDone) {
-        let from = this.percentage === null ? 50 : this.percentage;
+        let from = this.target === null ? 50 : this.target;
         this.setPercentage(from + notches * STEP, onDone);
     }
 
