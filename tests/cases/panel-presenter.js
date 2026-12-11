@@ -185,3 +185,56 @@ cases["destroying the presenter lets go of the reading it kept"] = function () {
     /* Nothing is written for a reading that is no longer held. */
     Harness.equal(calls.length, after, "destroy writes nothing further");
 };
+
+cases["an icon the shell refused is set again on the next identical reading"] = function () {
+    /*
+     * The cache key was recorded before the shell was asked, so a setter that
+     * threw once left the key claiming an icon the panel never got, and every
+     * later reading with the same icon skipped it.
+     */
+    let sources = [
+        ["battery", reading({ primary: battery() }), options()],
+        ["profile", reading({ profile: { active: "performance", list: ["performance"],
+                                         available: true, holds: [], degraded: null } }),
+         options({ iconSource: "profile", showProfile: true })],
+        ["default", reading(), options({ showBattery: false })],
+    ];
+    for (let [what, data, settings] of sources) {
+        let calls = [];
+        let applet = shellApplet(calls);
+        let refused = false;
+        for (let name of ["set_applet_icon_symbolic_name", "set_applet_icon_path",
+                          "set_applet_icon_name"]) {
+            let real = applet[name];
+            applet[name] = value => {
+                if (!refused) {
+                    refused = true;
+                    throw new Error("the icon actor is being rebuilt");
+                }
+                real(value);
+            };
+        }
+        let gicon = applet._applet_icon;
+        let realIcon = null;
+        Object.defineProperty(gicon, "gicon", {
+            get: () => realIcon,
+            set: value => {
+                if (!refused) {
+                    refused = true;
+                    throw new Error("the icon actor is being rebuilt");
+                }
+                realIcon = value;
+                calls.push(["gicon", value]);
+            },
+        });
+        let panel = new PanelPresenter.PanelPresenter(applet, "/icons", function () {});
+        Harness.throws(() => panel.update(data, settings), what + ": the refusal is not hidden");
+        Harness.equal(refused, true, what + ": the shell refused the first icon");
+        panel.update(data, settings);
+        let set = iconCalls(calls).length;
+        Harness.ok(set > 0, what + ": the same icon is set on the retry");
+        panel.update(data, settings);
+        Harness.equal(iconCalls(calls).length, set, what + ": and cached once it has been set");
+        panel.destroy();
+    }
+};

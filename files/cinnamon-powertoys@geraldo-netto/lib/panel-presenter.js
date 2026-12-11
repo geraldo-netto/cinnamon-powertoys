@@ -87,13 +87,18 @@ class PanelPresenter {
         return this._shell.tooltipVisible || !this._shell.hasTooltipLifecycle;
     }
 
+    /*
+     * Each branch records its cache key only once the shell has taken the
+     * icon. Recorded first, a setter that threw once - an actor being rebuilt
+     * under it - left the key claiming an icon the panel never got, and every
+     * later reading of the same icon skipped it.
+     */
     _updateIcon(data, source, profile) {
         if (source === "battery" && data.primary) {
             let icon = data.primary.icon;
             let key = "battery:" + icon;
             if (key === this._iconKey)
                 return;
-            this._iconKey = key;
             let parsed = null;
             if (icon) {
                 try {
@@ -105,6 +110,7 @@ class PanelPresenter {
             this._shell.setBatteryIcon(Format.batteryIconName(),
                                        parsed,
                                        icon);
+            this._iconKey = key;
             return;
         }
 
@@ -114,7 +120,6 @@ class PanelPresenter {
             let key = "profile:" + profileIcon;
             if (key === this._iconKey)
                 return;
-            this._iconKey = key;
             /*
              * Loaded from the applet's own directory by path rather than by
              * name. These three carry colour, so asking for them as symbolic
@@ -124,14 +129,15 @@ class PanelPresenter {
              * which it does not always do until something makes it rescan.
              */
             this._shell.setIconPath(this._iconDir + "/" + profileIcon + ".svg");
+            this._iconKey = key;
             return;
         }
 
         let key = "symbolic:" + DEFAULT_ICON;
         if (key === this._iconKey)
             return;
-        this._iconKey = key;
         this._shell.setSymbolicIcon(DEFAULT_ICON);
+        this._iconKey = key;
     }
 
     destroy() {
