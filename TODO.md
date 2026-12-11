@@ -74,6 +74,7 @@
 | PT-438 | blocked | low | xs | A maintainer must run the mutation tool once to exercise its recursive lib and tests/cases enumeration; standing policy forbids this workflow from running mutation campaigns. |
 | PT-444 | blocked | low | s | Decide how monitor adoption behaves when ddcutil supplies neither an I2C bus nor EDID identity. Reusing display order can assign the wrong slider after unplugging; refusing adoption rebuilds every unidentified monitor and loses transient state. |
 | PT-443 | blocked | low | s | Decide whether the first-run gesture notification waits for hardware probes and names only available controls, or arrives immediately and may advertise inert brightness and keyboard-backlight defaults. |
+| PT-513 | deferred | low | xs | `lib/profiles.js:20` still probes `net.hadess.PowerProfiles`, the name power-profiles-daemon used up to 0.13. It serves distributions at the declared Cinnamon 5.4 floor. Remove the name, its interface handling and its tests in the same change that raises the floor past those distributions. |
 
 ## Rejected / Won't fix
 
