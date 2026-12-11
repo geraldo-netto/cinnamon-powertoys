@@ -718,7 +718,7 @@ function withScratch(prefix, body) {
 }
 
 const PACKAGE_INPUTS = ["Makefile", "files", "polkit", "tools", "info.json",
-                        "README.md", "screenshot.png"];
+                        "README.md", "screenshot.png", "LICENSE", "docs"];
 
 function sentinels(directory, names) {
     for (let name of names) {

@@ -668,7 +668,7 @@ strings in the source — the template is regenerated and both sides are put
 through `msgcat --no-location --sort-output`, so what is held to is the msgids,
 their plurals and flags and the comments that tell a translator what a string
 is for, and not the line numbers a refactor moves. See
-[.github/workflows/check.yml](.github/workflows/check.yml). None of it needs
+[.github/workflows/check.yml](https://github.com/geraldo-netto/cinnamon-powertoys/blob/main/.github/workflows/check.yml). None of it needs
 Cinnamon, a session bus or real hardware, because the libraries take their
 file root, their D-Bus calls and their spawns as parameters. It does need one
 typelib, `gir1.2-upowerglib-1.0`, which the runner installs alongside `cjs`.

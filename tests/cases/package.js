@@ -181,14 +181,48 @@ cases["the archive is the payload, all of it and nothing else"] = function () {
                           "every payload file is in the archive and every archived one is a payload file");
 
         Harness.deepEqual(names.filter(name => name.indexOf(UUID + "/files/") !== 0).sort(),
-                          [UUID + "/README.md", UUID + "/info.json",
-                           UUID + "/screenshot.png"],
-                          "and the three wrapper assets are the whole of the rest");
+                          [UUID + "/LICENSE", UUID + "/README.md", UUID + "/docs/panel.png",
+                           UUID + "/info.json", UUID + "/screenshot.png"],
+                          "and the wrapper assets with what the README links to are the rest");
 
         for (let name of members.map(member => member.name)) {
             Harness.ok(name.indexOf(UUID + "/") === 0,
                        name + " is under the single top-level directory");
         }
+    });
+};
+
+/* The README is the first thing a user of the archive reads. Every relative
+ * link in it resolves inside the extracted archive, and the licence it links
+ * to is the complete notice the MIT terms require copies to carry. */
+cases["every README link resolves in the extracted archive"] = function () {
+    temporary(directory => {
+        let output = directory + "/dist";
+        Harness.equal(build(output).status, 0, "the archive was built");
+        let extracted = directory + "/extracted";
+        let unpacked = Harness.settle(done => Privileged._spawn(
+            ["unzip", "-q", output + "/" + UUID + "-1.0.0.zip", "-d", extracted],
+            (status, stderr) => done({ status: status, stderr: stderr })), "the extraction");
+        Harness.equal(unpacked.status, 0, "the archive extracts: " + unpacked.stderr);
+        let base = extracted + "/" + UUID;
+        let readme = Harness.readFile(base + "/README.md");
+        let links = [];
+        let pattern = /\]\(([^)\s]+)\)/g;
+        let match;
+        while ((match = pattern.exec(readme)) !== null)
+            links.push(match[1]);
+        let relative = links.filter(link => !/^(#|[a-z]+:)/.test(link));
+        Harness.ok(relative.length > 0, "the README has relative links to check");
+        for (let link of relative) {
+            let target = link.split("#")[0];
+            Harness.ok(GLib.file_test(base + "/" + target, GLib.FileTest.EXISTS),
+                       "README link " + link + " resolves in the archive");
+        }
+        Harness.equal(Harness.readFile(base + "/LICENSE"), Harness.readFile(root() + "/LICENSE"),
+                      "the archive carries the complete licence notice");
+        Harness.ok(Harness.readFile(base + "/LICENSE").indexOf(
+            "The above copyright notice and this permission notice shall be included") >= 0,
+            "including the permission notice");
     });
 };
 
@@ -200,7 +234,8 @@ cases["the archive records every directory in its intended mode"] = function () 
         let directories = members.filter(member => member.mode[0] === "d");
         let payload = directoriesUnder(root() + "/files/" + UUID, "")
             .map(name => UUID + "/files/" + UUID + "/" + name);
-        let expected = [UUID + "/", UUID + "/files/", UUID + "/files/" + UUID + "/"]
+        let expected = [UUID + "/", UUID + "/docs/", UUID + "/files/",
+                        UUID + "/files/" + UUID + "/"]
             .concat(payload).sort();
 
         Harness.deepEqual(directories.map(member => member.name).sort(), expected,
@@ -239,7 +274,7 @@ cases["a release cannot be cut from a tree the checks reject"] = function () {
         GLib.mkdir_with_parents(copy, 0o755);
         let copied = Harness.settle(done => Privileged._spawn(
             ["sh", "-c",
-             'cd "$1" && cp -R files polkit tools info.json README.md screenshot.png "$2"',
+             'cd "$1" && cp -R files polkit tools info.json README.md screenshot.png LICENSE docs "$2"',
              "tree-copy", root(), copy],
             (status, stderr) => done({ status: status, stderr: stderr })), "the tree copy");
         Harness.equal(copied.status, 0, "the tree was copied: " + copied.stderr);
@@ -264,7 +299,7 @@ cases["a payload carrying the ledger is refused before anything is packaged"] = 
         GLib.mkdir_with_parents(copy, 0o755);
         let copied = Harness.settle(done => Privileged._spawn(
             ["sh", "-c",
-             'cd "$1" && cp -R files polkit tools info.json README.md screenshot.png "$2"',
+             'cd "$1" && cp -R files polkit tools info.json README.md screenshot.png LICENSE docs "$2"',
              "tree-copy", root(), copy],
             (status, stderr) => done({ status: status, stderr: stderr })), "the tree copy");
         Harness.equal(copied.status, 0, "the tree was copied: " + copied.stderr);
@@ -287,7 +322,7 @@ cases["a linked payload directory fails the build rather than vanishing"] = func
         GLib.mkdir_with_parents(copy, 0o755);
         Harness.settle(done => Privileged._spawn(
             ["sh", "-c",
-             'cd "$1" && cp -R files polkit tools info.json README.md screenshot.png "$2" && ' +
+             'cd "$1" && cp -R files polkit tools info.json README.md screenshot.png LICENSE docs "$2" && ' +
              'printf "#!/bin/sh\\nexit 0\\n" > "$2/tools/check-layout.sh" && ' +
              'mv "$2/files/$3/icons" "$2/icons-elsewhere" && ' +
              'ln -s "$2/icons-elsewhere" "$2/files/$3/icons"',

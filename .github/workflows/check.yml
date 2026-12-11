@@ -266,6 +266,8 @@ jobs:
           test -f "$unpacked/$uuid/info.json"
           test -f "$unpacked/$uuid/README.md"
           test -f "$unpacked/$uuid/screenshot.png"
+          cmp LICENSE "$unpacked/$uuid/LICENSE"
+          test -f "$unpacked/$uuid/docs/panel.png"
           test -x "$unpacked/$uuid/files/$uuid/powertoys-helper"
 
           # Nothing from the development tree may have travelled with it.

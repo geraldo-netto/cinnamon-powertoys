@@ -7,7 +7,8 @@ built it. So every entry here is written with a fixed timestamp, a fixed mode
 and in sorted order, and the checksum is emitted alongside.
 
 What goes in is the Cinnamon Spices submission layout and nothing else - the
-payload directory plus the three wrapper assets - which is also what
+payload directory plus the wrapper assets, and the licence and illustration
+the README links to - which is also what
 tools/check-layout.sh already holds the working tree to. The repository's own
 tooling, tests, policy and coverage output are development artifacts and are
 not shipped; the archive is the evidence of that rather than the intention.
@@ -29,7 +30,9 @@ import zipfile
 # an archive that deliberately does not have one.
 EPOCH = (1980, 1, 1, 0, 0, 0)
 
-WRAPPER_ASSETS = ("info.json", "README.md", "screenshot.png")
+# The Spices wrapper, plus what its README links to: the licence, whose terms
+# require the notice to travel with every copy, and the panel illustration.
+WRAPPER_ASSETS = ("info.json", "README.md", "screenshot.png", "LICENSE", "docs/panel.png")
 
 # Regular files are readable by everyone and writable by their owner. The
 # helper is the one entry that also has to be executable, because it is a
@@ -102,8 +105,13 @@ def payload(root: Path, uuid: str) -> list[tuple[str, Path]]:
         entries.append((f"{uuid}/files/{uuid}/{path.relative_to(base)}", path))
     for name in WRAPPER_ASSETS:
         asset = root / name
-        if not asset.is_file():
+        if asset.is_symlink() or not asset.is_file():
             fail(f"missing wrapper asset {name}")
+        # Every directory an asset sits in is an explicit entry, as in the payload.
+        for parent in reversed(Path(name).parents[:-1]):
+            directory = (f"{uuid}/{parent}/", root / parent)
+            if directory not in entries:
+                entries.append(directory)
         entries.append((f"{uuid}/{name}", asset))
     return sorted(entries)
 

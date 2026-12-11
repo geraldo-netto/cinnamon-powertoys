@@ -312,7 +312,8 @@ mutants:
 # inside, which is the opposite of the point.
 #
 # What goes in is the Spices submission layout - the payload directory and the
-# three wrapper assets - checked first against the same layout, policy and
+# three wrapper assets, with the licence and illustration the README links
+# to - checked first against the same layout, policy and
 # helper-path rules `make check` applies, so a release cannot be cut from a
 # tree those would reject. Deliberately not part of check: it writes output.
 #
