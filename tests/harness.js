@@ -156,9 +156,17 @@ function equal(actual, expected, what) {
         fail(what + ": expected " + _show(expected) + ", got " + _show(actual));
 }
 
-/* Floating point, so a comparison needs a width. */
+/*
+ * Floating point, so a comparison needs a width.
+ *
+ * Written as "within the width" rather than "not beyond it": every comparison
+ * with NaN is false, so the second form let a NaN reading through as a match
+ * for any expectation. Both sides must be finite numbers for the width to
+ * mean anything.
+ */
 function near(actual, expected, tolerance, what) {
-    if (typeof actual !== "number" || Math.abs(actual - expected) > tolerance)
+    if (typeof actual !== "number" || !isFinite(actual) || !isFinite(expected) ||
+        !(Math.abs(actual - expected) <= tolerance))
         fail(what + ": expected " + expected + " +/- " + tolerance + ", got " + _show(actual));
 }
 
