@@ -47,6 +47,7 @@ const Loader = imports.loader;
 const Scan = imports.scan;
 const Measure = imports.measure;
 const MutationPlan = imports.mutation_plan;
+const MutationRun = imports.mutation_run;
 const Sources = imports.sources;
 
 /* ---------------------------------------------------------------- */
@@ -306,14 +307,13 @@ if (pending.length === 0) {
  */
 let work = GLib.dir_make_tmp("powertoys-mutate-XXXXXX");
 let copy = work + "/files/" + UUID;
-/* Tests also inspect these root fixtures. Keep the manifest explicit so the
- * isolated baseline proves the same project that the ordinary suite proves. */
-for (let part of ["files", "tests", "tools", "polkit", "udev", "install.sh",
-                  "Makefile", "README.md", "info.json", "screenshot.png"]) {
-    if (run(["cp", "-r", ROOT + "/" + part, work + "/" + part], null) !== 0) {
-        printerr("could not copy " + part + " to " + work);
-        System.exit(2);
-    }
+/* The tests read root fixtures as well as the applet, so the baseline is the
+ * whole project: see tools/mutation_run.js. */
+let uncopied = MutationRun.copyBaseline(ROOT, work);
+if (uncopied !== null) {
+    printerr("could not copy " + uncopied + " to " + work);
+    run(["rm", "-rf", work], null);
+    System.exit(2);
 }
 
 let environment = environmentWith(copy);
