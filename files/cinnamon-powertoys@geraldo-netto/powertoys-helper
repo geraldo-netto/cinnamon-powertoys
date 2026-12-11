@@ -95,7 +95,9 @@ plan_append() {
 acquire_lock() {
     command -v flock >/dev/null 2>&1 ||
         die unavailable "the flock command required for safe writes is unavailable"
-    if ! { exec 9>>"$LOCK_FILE"; } 2>/dev/null; then
+    # `command` strips exec of its special-builtin status: a failed redirection
+    # on a bare exec ends the shell before the die below can say why.
+    if ! { command exec 9>>"$LOCK_FILE"; } 2>/dev/null; then
         die unavailable "cannot open the privileged transaction lock"
     fi
     flock -x 9 || die unavailable "cannot acquire the privileged transaction lock"

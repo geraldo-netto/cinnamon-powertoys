@@ -445,3 +445,22 @@ cases["the threshold bounds are inclusive decimal numbers"] = function () {
         });
     }
 };
+
+/* A redirection on `exec` that fails ends a POSIX shell outright: dash exited
+ * 2 with nothing on stderr, before the helper could say why. The lock is the
+ * first thing the helper opens, so its failure has to be a structured line. */
+cases["a lock that cannot be opened is reported before any write"] = function () {
+    scratch({ BAT0: { start: 70, end: 80 } }, tree => {
+        tree.source = tree.source.replace(/^LOCK_FILE=.*$/m,
+            "LOCK_FILE=\"" + tree.directory + "/missing/lock\"");
+        let outcome = run(tree, ["charge-threshold", 60]);
+        Harness.equal(outcome.code, "unavailable",
+                      "the unopenable lock is a structured failure: " + outcome.diagnostic);
+        Harness.ok(String(outcome.diagnostic).indexOf("lock") >= 0,
+                   "which names the lock: " + outcome.diagnostic);
+        Harness.equal(contents(tree.supply + "/BAT0/charge_control_start_threshold"), "70",
+                      "no start was written");
+        Harness.equal(contents(tree.supply + "/BAT0/charge_control_end_threshold"), "80",
+                      "and no end");
+    });
+};

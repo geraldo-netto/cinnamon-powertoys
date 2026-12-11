@@ -871,3 +871,25 @@ cases["a directory at the RAPL rule destination fails before publication"] = fun
                       [".", "./action.policy", "./helper", "./rule", "./rule/kept"],
                       "nothing was staged into or left beside the destination");
 };
+
+cases["a transition lock that cannot be opened is reported in its own words"] = function () {
+    withScratch("powertoys-transition-lock-open", directory => {
+        let closed = directory + "/closed";
+        GLib.mkdir_with_parents(closed, 0o555);
+        if (Harness.settle(done => Privileged._spawn(
+                ["sh", "-c", ': > "$1/probe"', "probe", closed],
+                status => done(status)), "the write probe") === 0)
+            Harness.skip("this user can write into a read-only directory");
+        let outcome = Harness.settle(done => Privileged._spawn(
+            ["sh", "-c", 'set -eu; . "$1"; acquire_transition_lock "$2" RAPL; echo held',
+             "transition-lock", Harness.testsDir() + "/../tools/transition-lock.sh",
+             closed + "/lock"],
+            (status, stderr, stdout) => done({ status: status, stderr: stderr,
+                                               stdout: stdout || "" })),
+        "the unopenable transition lock");
+        Harness.ok(outcome.status !== 0, "the lock is not taken");
+        Harness.ok(outcome.stderr.indexOf("cannot open RAPL transition lock") >= 0,
+                   "and the reason is the tool's own: " + outcome.stderr);
+        GLib.chmod(closed, 0o755);
+    });
+};

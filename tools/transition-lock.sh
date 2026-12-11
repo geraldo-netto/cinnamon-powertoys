@@ -13,8 +13,10 @@ acquire_transition_lock() {
         return 1
     }
 
+    # `command` keeps a failed redirection on exec from ending the shell with
+    # its own message before the diagnostics below are reached.
     if [ -d "$transition_lock_target" ]; then
-        exec 8<"$transition_lock_target" || {
+        { command exec 8<"$transition_lock_target"; } 2>/dev/null || {
             echo "cannot open $transition_lock_name transition lock: $transition_lock_target" >&2
             return 1
         }
@@ -23,7 +25,7 @@ acquire_transition_lock() {
         [ -d "$transition_lock_directory" ] ||
             install -d -m 0755 "$transition_lock_directory"
         umask 022
-        exec 8>>"$transition_lock_target" || {
+        { command exec 8>>"$transition_lock_target"; } 2>/dev/null || {
             echo "cannot open $transition_lock_name transition lock: $transition_lock_target" >&2
             return 1
         }
