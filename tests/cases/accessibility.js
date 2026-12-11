@@ -33,6 +33,20 @@ cases["slider range and step are complete localized accessibility text"] = funct
                   "the cryptic untranslated fragment is gone");
 };
 
+cases["the slider's arrow keys take the announced step"] = function () {
+    /* Cinnamon's inherited handler moves a tenth of the track. The row's own
+     * handler hands the key to lib/slider-input.js, whose STEP is also the
+     * one the description announces; that module's cases hold the values. */
+    let source = Harness.shellSource();
+    let start = source.indexOf("class BacklightSlider ");
+    let slider = source.slice(start, source.indexOf("\nclass ", start + 1));
+    Harness.ok(slider.indexOf("_onKeyPressEvent(actor, event) {") >= 0,
+               "the slider replaces the inherited key handler");
+    Harness.ok(slider.indexOf("this._input.key(") >= 0, "and routes the key to the step logic");
+    Harness.ok(source.indexOf("const BACKLIGHT_STEP = SliderInput.STEP;") >= 0,
+               "the announced step is the step taken");
+};
+
 cases["one power profile is status rather than a control"] = function () {
     let source = Harness.shellSource();
     Harness.ok(source.indexOf("this._profileValueRow = new InfoRow") >= 0,

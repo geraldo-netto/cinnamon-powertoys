@@ -69,6 +69,29 @@ const SliderInput = class SliderInput {
         this._control.setPercentage(wanted, () => this._redraw("showValue"));
     }
 
+    /*
+     * Right or Left on the focused row, as `notches` of STEP - the step the
+     * row announces to assistive technology. Cinnamon's own slider moved a
+     * tenth of the track per key, so Right at 50% asked for 60% from a row
+     * that had just said it moves by 5.
+     *
+     * From where the control is going, onto the next step of the grid in the
+     * direction of the key, and never off the scale. Answers where the handle
+     * belongs, or null when the row has gone.
+     */
+    key(notches) {
+        if (this._destroyed)
+            return null;
+        let from = this._control.target;
+        if (from === null)
+            from = this._control.percentage || 0;
+        let grid = notches > 0 ? Math.floor(from / STEP) : Math.ceil(from / STEP);
+        let wanted = Math.max(0, Math.min(100, (grid + notches) * STEP));
+        if (wanted !== this._control.target)
+            this._control.setPercentage(wanted, () => this._redraw("showValue"));
+        return wanted / 100;
+    }
+
     /* A wheel notch, or a fraction of one. Gathered, then applied as one
      * stepBy from wherever the control is going. */
     scroll(amount) {

@@ -204,3 +204,48 @@ cases["a row destroyed before its replies touches no widget"] = function () {
     clock.settle();
     Harness.deepEqual(monitor.drain(), [], "and a destroyed row asks for nothing more");
 };
+
+cases["an arrow key moves one announced step"] = function () {
+    /*
+     * The row tells assistive technology it moves in steps of STEP, while
+     * Cinnamon's own slider moved a tenth of the track per arrow key: Right
+     * at 50% asked for 60%. The key now asks for one announced step.
+     */
+    Harness.equal(SliderInput.STEP, 5, "the step the description announces");
+    for (let make of [monitorAt, backlightAt]) {
+        let control = make(50);
+        let input = new SliderInput.SliderInput(control, view());
+        Harness.equal(input.key(1), 0.55, "Right puts the handle one step up");
+        Harness.deepEqual(control.drain(), [55], "and asks for exactly that");
+        Harness.equal(input.key(-1), 0.5, "Left one step back down");
+        Harness.deepEqual(control.drain(), [50], "from where the last key left it");
+    }
+};
+
+cases["arrow keys step from the pending value and stay on the scale"] = function () {
+    let monitor = monitorAt(50);
+    let input = new SliderInput.SliderInput(monitor, view());
+    input.key(1);
+    input.key(1);
+    Harness.deepEqual(monitor.drain(), [55, 60], "two presses before a reply are two steps");
+
+    let top = monitorAt(98);
+    input = new SliderInput.SliderInput(top, view());
+    Harness.equal(input.key(1), 1, "a step past the top stops at it");
+    Harness.equal(input.key(1), 1, "and stays there");
+    Harness.deepEqual(top.drain(), [100], "asking for the top once");
+
+    let between = backlightAt(52);
+    input = new SliderInput.SliderInput(between, view());
+    Harness.equal(input.key(1), 0.55, "off the grid, Right goes to the next step up");
+    between.drain();
+    let below = backlightAt(52);
+    input = new SliderInput.SliderInput(below, view());
+    Harness.equal(input.key(-1), 0.5, "and Left to the next step down");
+
+    let gone = monitorAt(50);
+    input = new SliderInput.SliderInput(gone, view());
+    input.destroy();
+    Harness.equal(input.key(1), null, "a destroyed row moves nothing");
+    Harness.deepEqual(gone.drain(), [], "and asks for nothing");
+};

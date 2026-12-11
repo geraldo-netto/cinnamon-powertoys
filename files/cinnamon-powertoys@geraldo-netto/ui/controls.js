@@ -466,6 +466,24 @@ class BacklightSlider extends PopupMenu.PopupSliderMenuItem {
             this._accessible.accessible_value = percentage;
     }
 
+    /*
+     * Right and Left, one announced step each. The inherited handler moved a
+     * tenth of the track, twice the step the description above promises; see
+     * key() in lib/slider-input.js. Up and Down stay the menu's.
+     */
+    _onKeyPressEvent(actor, event) {
+        let symbol = event.get_key_symbol();
+        if (symbol !== Clutter.KEY_Right && symbol !== Clutter.KEY_Left)
+            return Clutter.EVENT_PROPAGATE;
+        let notches = symbol === Clutter.KEY_Right ? 1 : -1;
+        if (this.actor.get_direction() === St.TextDirection.RTL)
+            notches = -notches;
+        let value = this._input.key(notches);
+        if (value !== null)
+            this.setValue(value);
+        return Clutter.EVENT_STOP;
+    }
+
     /* The daemon owns the notch size, and it is the one the brightness keys
      * use, so the wheel and the keyboard agree. */
     _onScrollEvent(actor, event) {
