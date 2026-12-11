@@ -108,6 +108,20 @@ cases["the scope check rejects a name that resolves to nothing"] = function () {
 /* A default is an expression like any other, evaluated where the earlier
  * parameters are already bound; so is a default inside a destructuring
  * pattern, wherever the pattern binds. */
+cases["the scope check binds the rest of a pattern"] = function () {
+    let accepted = statusOver("scope-check.js",
+        "function f(values) {\n" +
+        "    let [first, ...others] = values;\n" +
+        "    let { a, ...remaining } = first;\n" +
+        "    return [a, others, remaining];\n" +
+        "}\n" +
+        "const g = ([head, ...tail], { b, ...rest }) => [head, tail, b, rest];\n" +
+        "for (let [k, ...v] of []) print(k, v);\n" +
+        "print(f([]), g([], {}));\n");
+    Harness.equal(accepted.status, 0,
+                  "a rest element binds its name in every pattern: " + accepted.output);
+};
+
 cases["the scope check resolves defaults and destructuring defaults"] = function () {
     let accepted = statusOver("scope-check.js",
         "function f(first, second = first + 1, { third = second } = {}, [fourth = third] = []) {\n" +

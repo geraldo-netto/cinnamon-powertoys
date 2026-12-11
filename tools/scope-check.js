@@ -118,7 +118,9 @@ function boundNames(node, out) {
     case "RestElement":
     case "SpreadExpression":
     case "SpreadElement":
-        boundNames(node.argument, out);
+        /* SpiderMonkey writes a pattern's rest as a SpreadExpression, whose
+         * operand is `expression` rather than ESTree's `argument`. */
+        boundNames(node.argument || node.expression, out);
         break;
     default:
         break;
@@ -164,7 +166,7 @@ function patternExpressions(node, out) {
     case "RestElement":
     case "SpreadExpression":
     case "SpreadElement":
-        patternExpressions(node.argument, out);
+        patternExpressions(node.argument || node.expression, out);
         break;
     default:
         break;
