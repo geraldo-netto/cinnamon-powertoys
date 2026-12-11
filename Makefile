@@ -147,7 +147,8 @@ install-policy:
 	@[ -n "$(DESTDIR)" ] || [ "$$(id -u)" = 0 ] || \
 		{ echo "needs root: sudo make install-policy"; exit 1; }
 	@[ -z "$(DESTDIR)" ] || install -d "$(DESTDIR)"
-	@built_policy=$$(mktemp); \
+	@set -e; \
+		built_policy=$$(mktemp); \
 		trap 'rm -f -- "$$built_policy"' EXIT HUP INT TERM; \
 		python3 "$(POLICY_BUILDER)" "polkit/$(POLICY)" "$(XLET_DIR)/po" "$$built_policy"; \
 		python3 "$(POLICY_CHECKER)" "$$built_policy" "$(HELPER_PATH)"; \

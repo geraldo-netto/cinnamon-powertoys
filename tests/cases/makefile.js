@@ -295,6 +295,57 @@ cases["the staged Make target publishes the runtime policy pair"] = function () 
     }
 };
 
+/* The recipe builds the action, checks it and only then publishes it. Each of
+ * the first two failing has to stop the third, with the installed pair as it
+ * was: a builder that fails and a checker that rejects what was built. */
+function stagedPolicyFailure(builderSource) {
+    let directory = GLib.dir_make_tmp("powertoys-policy-refusal-XXXXXX");
+    try {
+        let root = directory + "/root";
+        let helper = root + "/usr/local/lib/cinnamon-powertoys/powertoys-helper";
+        let action = root +
+            "/usr/share/polkit-1/actions/io.github.geraldo-netto.cinnamon-powertoys.policy";
+        GLib.mkdir_with_parents(GLib.path_get_dirname(helper), 0o755);
+        GLib.mkdir_with_parents(GLib.path_get_dirname(action), 0o755);
+        GLib.file_set_contents(helper, "previous helper\n");
+        GLib.file_set_contents(action, "previous action\n");
+        let builder = directory + "/builder.py";
+        GLib.file_set_contents(builder, builderSource);
+        let outcome = Harness.settle(done => Privileged._spawn(
+            ["make", "-s", "-C", Harness.testsDir() + "/..", "install-policy",
+             "DESTDIR=" + root, "POLICY_BUILDER=" + builder],
+            (status, stderr) => done({ status: status, stderr: stderr })),
+        "the refused staged policy Make target");
+        outcome.helper = Harness.readFile(helper);
+        outcome.action = Harness.readFile(action);
+        return outcome;
+    } finally {
+        GLib.spawn_sync(null, ["rm", "-rf", directory], null,
+                        GLib.SpawnFlags.SEARCH_PATH, null);
+    }
+}
+
+cases["a failed policy build publishes nothing"] = function () {
+    let outcome = stagedPolicyFailure("import sys\nsys.exit(3)\n");
+    Harness.ok(outcome.status !== 0, "the builder's failure fails the target");
+    Harness.equal(outcome.helper, "previous helper\n", "the previous helper is intact");
+    Harness.equal(outcome.action, "previous action\n", "and so is the previous action");
+};
+
+cases["a built action the checker rejects is not published"] = function () {
+    let outcome = stagedPolicyFailure(
+        "import sys\n" +
+        "text = open(sys.argv[1]).read()\n" +
+        "open(sys.argv[3], 'w').write(text.replace(" +
+        "'<allow_active>auth_admin_keep</allow_active>', " +
+        "'<allow_active>yes</allow_active>'))\n");
+    Harness.ok(outcome.status !== 0, "the rejection fails the target");
+    Harness.ok(outcome.stderr.indexOf("allow_active") >= 0,
+               "the checker's reason is shown: " + outcome.stderr);
+    Harness.equal(outcome.helper, "previous helper\n", "the previous helper is intact");
+    Harness.equal(outcome.action, "previous action\n", "and so is the previous action");
+};
+
 cases["staged system transitions lock new package roots as directories"] = function () {
     let directory = GLib.dir_make_tmp("powertoys-new-package-roots-XXXXXX");
     try {
