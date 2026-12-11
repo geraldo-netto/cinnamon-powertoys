@@ -269,6 +269,32 @@ if (!Number.isInteger(jobCount) || jobCount < 1) {
 if (files.length === 0)
     files = sourceFiles();
 
+let plans = {};
+let pending = [];
+for (let file of files) {
+    let path = XLET + "/" + file;
+    let original = Loader.read(path);
+    let candidates = mutants(original);
+
+    if (sample > 0 && candidates.length > sample)
+        candidates = shuffled(candidates, seed).slice(0, sample).sort((a, b) => a.line - b.line);
+
+    plans[file] = { original: original, candidates: candidates, killed: 0, survived: [] };
+    for (let mutant of candidates)
+        pending.push({ file: file, mutant: mutant, order: pending.length });
+}
+
+/*
+ * Nothing to mutate is nothing measured. A run with no candidate in it used
+ * to score 100% and pass any threshold; it says nothing about the suite, and
+ * is refused before a workspace is made or a suite is run for it.
+ */
+if (pending.length === 0) {
+    printerr("mutants FAIL no mutant could be made in " + files.join(", ") +
+             "; nothing was measured");
+    System.exit(1);
+}
+
 /*
  * The copy everything is done to: the applet, and the suite that runs against
  * it. Made once, and one file in it is rewritten per mutant.
@@ -332,21 +358,6 @@ if (run(suite, environment) !== 0) {
     printerr("the suite does not pass against an unmutated copy; nothing to learn here");
     run(["rm", "-rf", work], null);
     System.exit(2);
-}
-
-let plans = {};
-let pending = [];
-for (let file of files) {
-    let path = XLET + "/" + file;
-    let original = Loader.read(path);
-    let candidates = mutants(original);
-
-    if (sample > 0 && candidates.length > sample)
-        candidates = shuffled(candidates, seed).slice(0, sample).sort((a, b) => a.line - b.line);
-
-    plans[file] = { original: original, candidates: candidates, killed: 0, survived: [] };
-    for (let mutant of candidates)
-        pending.push({ file: file, mutant: mutant, order: pending.length });
 }
 
 /*
@@ -458,15 +469,14 @@ for (let file of files) {
         survivors.push({ file: file, mutant: survivor.mutant });
 
     if (!quiet) {
-        let score = plan.candidates.length === 0 ? 100
-            : Math.round(plan.killed / plan.candidates.length * 1000) / 10;
-        print(file + "  " + score + "%  " + plan.killed + " of " +
-              plan.candidates.length + " caught");
+        print(file + "  " +
+              Measure.figure(Measure.percentage(plan.killed, plan.candidates.length)) +
+              "  " + plan.killed + " of " + plan.candidates.length + " caught");
     }
 }
 
 let total = totals.killed + totals.survived;
-let score = total === 0 ? 100 : Math.round(totals.killed / total * 1000) / 10;
+let score = Measure.percentage(totals.killed, total);
 
 let unmutated = Sources.unreached(allSources(), files);
 let unmutatedLines = Sources.totalLines(unmutated);
@@ -487,9 +497,10 @@ if (survivors.length > 0) {
     }
 }
 
-if (score < minimum) {
+if (score === null || score < minimum) {
     printerr("");
-    printerr("mutants FAIL " + score + "% caught of " + total + ", under " + minimum + "%");
+    printerr("mutants FAIL " + Measure.figure(score) + " caught of " + total + ", under " +
+             minimum + "%");
     System.exit(1);
 }
 

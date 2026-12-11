@@ -41,13 +41,6 @@ const Measure = imports.measure;
 const Sources = imports.sources;
 
 /* ---------------------------------------------------------------- */
-/* the measurement                                                   */
-
-function percentage(covered, total) {
-    return total === 0 ? 100 : Math.round(covered / total * 1000) / 10;
-}
-
-/* ---------------------------------------------------------------- */
 /* what was not measured                                             */
 
 /*
@@ -225,6 +218,7 @@ for (let name in sources)
     byName[GLib.path_get_basename(sources[name]).replace(/\.js$/, "")] = sources[name];
 
 let below = [];
+let empty = [];
 let unplaced = [];
 let reports = [];
 let measuredPaths = {};
@@ -258,7 +252,10 @@ for (let file of lcov) {
                    functions: functions, totals: totals });
 
     for (let entry of functions) {
-        if (percentage(entry.covered, entry.lines) < minimum)
+        let share = Measure.percentage(entry.covered, entry.lines);
+        if (share === null)
+            empty.push({ source: short, entry: entry });
+        else if (share < minimum)
             below.push({ source: short, entry: entry });
     }
 }
@@ -268,12 +265,13 @@ reports.sort((a, b) => (a.source < b.source ? -1 : 1));
 if (!quiet) {
     for (let report of reports) {
         print(report.source + "  " +
-              percentage(report.totals.covered, report.totals.lines) + "% of " +
-              report.totals.lines + " lines, " + report.functions.length + " functions");
+              Measure.figure(Measure.percentage(report.totals.covered, report.totals.lines)) +
+              " of " + report.totals.lines + " lines, " + report.functions.length +
+              " functions");
         for (let entry of report.functions.slice().sort((a, b) => a.start - b.start)) {
-            let share = percentage(entry.covered, entry.lines);
-            print("    " + (share < minimum ? "under " : "      ") +
-                  String(share).padStart(5) + "%  " +
+            let share = Measure.percentage(entry.covered, entry.lines);
+            print("    " + (share === null || share < minimum ? "under " : "      ") +
+                  Measure.figure(share).padStart(10) + "  " +
                   String(entry.start).padStart(4) + "  " + entry.name +
                   " (" + entry.covered + "/" + entry.lines + ")");
         }
@@ -390,21 +388,38 @@ if (unplaced.length > 0) {
     System.exit(1);
 }
 
+/*
+ * A function with no line attributed to it has no figure, and no figure is
+ * not a passing one. It used to read 100% (0/0).
+ */
+if (empty.length > 0) {
+    printerr("coverage FAIL " + empty.length + " of " + functions +
+             " functions have no measured line of their own");
+    for (let miss of empty)
+        printerr("  " + miss.source + ":" + miss.entry.start + " " + miss.entry.name);
+    System.exit(1);
+}
+
 if (below.length > 0) {
     printerr("coverage FAIL " + below.length + " of " + functions +
              " functions under " + minimum + "%");
     for (let miss of below) {
         printerr("  " + miss.source + ":" + miss.entry.start + " " + miss.entry.name +
-                 " " + percentage(miss.entry.covered, miss.entry.lines) + "%" +
+                 " " + Measure.figure(Measure.percentage(miss.entry.covered, miss.entry.lines)) +
                  " (" + miss.entry.covered + "/" + miss.entry.lines + ")");
     }
     System.exit(1);
 }
 
+if (lines === 0) {
+    printerr("coverage FAIL the measurement has no line in it");
+    System.exit(1);
+}
+
 print("coverage ok  " + functions + " functions, every one at " + minimum +
-      "% or better; " + percentage(covered, lines) + "% of " + lines +
+      "% or better; " + Measure.figure(Measure.percentage(covered, lines)) + " of " + lines +
       " measured lines" +
       (missing.length === 0 ? " overall"
           : ", of which " + appletLines + " are the applet, " +
-            Sources.share(appletLines, missingLines) + "% of it; " +
-            missingLines + " unmeasured lines listed above"));
+            Measure.figure(Measure.percentage(appletLines, appletLines + missingLines)) +
+            " of it; " + missingLines + " unmeasured lines listed above"));

@@ -52,18 +52,12 @@ cases["a name reached but never listed changes nothing"] = function () {
                       "an unknown reached name is ignored");
 };
 
-cases["the sizes add up and the share is of the whole applet"] = function () {
+cases["the sizes of what was missed add up"] = function () {
     Harness.equal(Sources.totalLines(entries([["a.js", 10], ["b.js", 5]])), 15,
                   "the lines of what was missed");
     Harness.equal(Sources.totalLines([]), 0, "and nothing missed is nothing");
     Harness.equal(Sources.totalLines([{ name: "a.js" }]), 0,
                   "a file with no size counts as none rather than as NaN");
-
-    Harness.equal(Sources.share(6336, 3623), 63.6,
-                  "the measured lines as a share of measured plus unmeasured");
-    Harness.equal(Sources.share(10, 0), 100, "nothing unreached is the whole of it");
-    Harness.equal(Sources.share(0, 0), 100,
-                  "an empty applet is not a division by zero");
 };
 
 cases["only the shell sources may be unreached"] = function () {
@@ -139,7 +133,7 @@ cases["neither report can claim to be about the whole applet"] = function () {
     Harness.ok(coverage.indexOf("are the applet") >= 0,
                "and how many of them are the applet");
     Harness.ok(Scan.mask(Harness.readFile(Harness.ROOT + "/tools/coverage-report.js"))
-               .indexOf("Sources.share(appletLines") >= 0,
+               .indexOf("Measure.percentage(appletLines, appletLines + missingLines)") >= 0,
                "with the share worked out over the applet alone");
 
     let mutants = printed("mutate.js");

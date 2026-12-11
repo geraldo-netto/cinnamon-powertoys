@@ -184,9 +184,16 @@ const APPLET = {
 };
 
 /* A measurement that loaded both applet modules and wrote a record for each
- * of `recorded`, beside the records of every tool module the real run loads,
- * handed to the real report. */
+ * of `recorded` - a list of names, or a map of name to the record's lines -
+ * beside the records of every tool module the real run loads, handed to the
+ * real report. */
 function reportOver(recorded, extra) {
+    if (Array.isArray(recorded)) {
+        let records = {};
+        for (let name of recorded)
+            records[name] = ["FN:1," + name, "DA:2,1"];
+        recorded = records;
+    }
     let directory = GLib.dir_make_tmp("powertoys-measure-XXXXXX");
     try {
         let tools = Harness.ROOT + "/tools";
@@ -197,8 +204,8 @@ function reportOver(recorded, extra) {
             let path = directory + "/xlet/lib/" + name + ".js";
             GLib.file_set_contents(path, APPLET[name]);
             manifest["cov_lib_" + name + "_js"] = path;
-            if (recorded.indexOf(name) >= 0)
-                lcov.push("SF:" + path, "FN:1," + name, "DA:2,1", "end_of_record");
+            if (recorded[name])
+                lcov.push("SF:" + path, ...recorded[name], "end_of_record");
         }
         for (let name of Sources.jsFiles(tools, "")) {
             if (Harness.readFile(tools + "/" + name).indexOf("#!") !== 0)
@@ -286,6 +293,58 @@ cases["both gates refuse a threshold that is not a percentage before measuring"]
                        what + " says what it needs: " + result.output);
             Harness.equal(result.left, "", what + " made nothing first");
         }
+    }
+};
+
+/* ---------------------------------------------------------------- */
+/* an empty measurement                                              */
+
+cases["nothing measured has no percentage"] = function () {
+    Harness.equal(Measure.percentage(0, 0), null, "no total is no figure, not 100%");
+    Harness.equal(Measure.percentage(0, 4), 0, "none of something is nought");
+    Harness.equal(Measure.percentage(2, 3), 66.7, "rounded to one place");
+    Harness.equal(Measure.figure(null), "unmeasured", "and printed as unmeasured");
+    Harness.equal(Measure.figure(80), "80%", "where a figure is printed as one");
+};
+
+cases["the report fails a function with no line of its own"] = function () {
+    /* The record has a line, but outside the function it names - lib/io.js's
+     * _perPath read 100% (0/0) this way under the old extents. */
+    let result = reportOver({ a: ["FN:1,a", "DA:2,1"], b: ["FN:1,b", "DA:4,1"] });
+    Harness.equal(result.status, 1, "a function with no line fails the gate: " + result.output);
+    Harness.ok(/1 of 2 functions have no measured line/.test(result.output) &&
+               /lib\/b\.js:1 b/.test(result.output),
+               "naming it: " + result.output);
+    Harness.ok(/under +unmeasured +1 {2}b \(0\/0\)/.test(result.output),
+               "and the listing says unmeasured rather than 100%: " + result.output);
+};
+
+cases["a mutation run with no mutant in it fails before running anything"] = function () {
+    /* A tree with the mutation tool and one library it can make no mutant
+     * in: no operator, no number, no return. */
+    let tree = GLib.dir_make_tmp("powertoys-mutate-empty-XXXXXX");
+    let scratch = GLib.dir_make_tmp("powertoys-mutate-tmp-XXXXXX");
+    try {
+        let lib = tree + "/files/" + Harness.UUID + "/lib";
+        GLib.mkdir_with_parents(lib, 0o755);
+        GLib.file_set_contents(lib + "/plain.js", "var plain;\n");
+        GLib.spawn_sync(null, ["cp", "-r", Harness.ROOT + "/tools", tree + "/tools"], null,
+                        GLib.SpawnFlags.SEARCH_PATH, null);
+        let environment = GLib.environ_setenv(GLib.get_environ(), "TMPDIR", scratch, true);
+        let [, stdout, stderr, status] = GLib.spawn_sync(tree,
+            ["cjs", tree + "/tools/mutate.js", "lib/plain.js"], environment,
+            GLib.SpawnFlags.SEARCH_PATH, null);
+        let decoder = new TextDecoder();
+        let output = decoder.decode(stdout) + decoder.decode(stderr);
+        let [, left] = GLib.spawn_sync(scratch, ["ls", "-A"], null,
+                                       GLib.SpawnFlags.SEARCH_PATH, null);
+        Harness.equal(status >> 8, 1, "no mutant is a failed gate: " + output);
+        Harness.ok(/no mutant could be made in lib\/plain\.js/.test(output),
+                   "saying why: " + output);
+        Harness.equal(decoder.decode(left).trim(), "", "and no workspace was made for it");
+    } finally {
+        GLib.spawn_sync(null, ["rm", "-rf", tree, scratch], null,
+                        GLib.SpawnFlags.SEARCH_PATH, null);
     }
 };
 

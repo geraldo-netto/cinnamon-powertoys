@@ -25,6 +25,23 @@ function minimum(text) {
     return Number(text);
 }
 
+/*
+ * part of total, to one decimal place - or null when there is no total.
+ *
+ * Nothing measured is not everything passed. Both gates scored an empty
+ * measurement as 100%: a function no line was attributed to, a run with no
+ * mutant in it. A caller gets null instead and has to say "unmeasured" for
+ * it; no comparison with a threshold can pass it by accident.
+ */
+function percentage(part, total) {
+    return total === 0 ? null : Math.round(part / total * 1000) / 10;
+}
+
+/* A percentage as the reports print it. */
+function figure(share) {
+    return share === null ? "unmeasured" : share + "%";
+}
+
 /* ---------------------------------------------------------------- */
 /* where a function is                                               */
 

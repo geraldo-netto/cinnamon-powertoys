@@ -50,16 +50,6 @@ function totalLines(entries) {
 }
 
 /*
- * The lines a report is speaking for, as a share of the applet. Rounded the
- * same way both tools round their own percentages, so the two figures beside
- * each other are read on the same scale.
- */
-function share(reachedLines, unreachedLines) {
-    let total = reachedLines + unreachedLines;
-    return total === 0 ? 100 : Math.round(reachedLines / total * 1000) / 10;
-}
-
-/*
  * Which of the unreached files have no business being unreached.
  *
  * The listing above is a statement about a boundary, and a statement nobody
