@@ -541,9 +541,9 @@ cases["RAPL uninstall waits for install publication and live replay"] = function
         Harness.equal(outcome.status, 0, "both transitions complete: " + outcome.stderr);
         Harness.equal(Harness.readFile(log).trim(),
                       "install control --reload\n" +
-                      "install trigger --subsystem-match=powercap\n" +
+                      "install trigger --settle --subsystem-match=powercap\n" +
                       "uninstall control --reload\n" +
-                      "uninstall trigger --subsystem-match=powercap",
+                      "uninstall trigger --settle --subsystem-match=powercap",
                       "uninstall begins only after install finishes its live replay");
         Harness.equal(GLib.file_test(destination, GLib.FileTest.EXISTS), false,
                       "the later uninstall removes the committed rule");
@@ -575,7 +575,7 @@ cases["a failed RAPL uninstall still revokes live access"] = function () {
     let reload = outcome.calls.indexOf("udevadm control --reload");
     let owner = outcome.calls.indexOf("chgrp root ");
     let mode = outcome.calls.indexOf("chmod 0400 ");
-    let trigger = outcome.calls.indexOf("udevadm trigger --subsystem-match=powercap");
+    let trigger = outcome.calls.indexOf("udevadm trigger --settle --subsystem-match=powercap");
     Harness.ok(reload >= 0 && owner > reload && mode > owner && trigger > mode,
                "live counters are revoked and remaining policy replayed despite reload failure");
 };
@@ -951,4 +951,99 @@ cases["a staged RAPL install needs no getent"] = function () {
     Harness.equal(outcome.status, 0,
                   "the target machine's accounts are not this one's: " + outcome.stderr);
     Harness.equal(outcome.rule, "GROUP=adm\n", "the staged rule is published");
+};
+
+/* udevadm trigger queues its events and returns before they are processed.
+ * This stand-in does the same: a plain trigger finishes its events in the
+ * background a moment later, `trigger --settle` and `settle` wait for them.
+ * A transition holds its lock until the permissions it promised are live. */
+const DELAYED_UDEV = "#!/bin/sh\n" +
+    "log=\"$POWERTOYS_LOG\"\n" +
+    "pending=\"$log.pending\"\n" +
+    "printf '%s\\n' \"udevadm $*\" >> \"$log\"\n" +
+    "case \"$*\" in\n" +
+    "  *trigger*)\n" +
+    "    if [ -n \"$POWERTOYS_FAIL_TRIGGER\" ] && [ ! -f \"$log.failed\" ]; then\n" +
+    "      touch \"$log.failed\"; exit 9\n" +
+    "    fi\n" +
+    "    touch \"$pending\"\n" +
+    /* Processed by udevd, not by this process: nothing it holds open - the
+     * caller's lock, its output - is held by the events. */
+    "    ( sleep 0.3; printf 'events settled\\n' >> \"$log\"; rm -f \"$pending\" ) " +
+    "</dev/null >/dev/null 2>&1 8>&- 9>&- &\n" +
+    "    case \"$*\" in *--settle*) wait;; esac;;\n" +
+    "  settle*)\n" +
+    "    while [ -f \"$pending\" ]; do sleep 0.05; done;;\n" +
+    "esac\n";
+
+function settledAfterLastTrigger(calls) {
+    let lines = calls.trim().split("\n");
+    let trigger = -1;
+    lines.forEach((line, index) => {
+        if (line.indexOf("udevadm trigger") === 0)
+            trigger = index;
+    });
+    return trigger >= 0 && lines.slice(trigger + 1).indexOf("events settled") >= 0;
+}
+
+cases["a RAPL install returns once its live permissions have settled"] = function () {
+    let outcome = transition("install", DELAYED_UDEV, false);
+    Harness.equal(outcome.status, 0, "the install completes: " + outcome.stderr);
+    Harness.ok(settledAfterLastTrigger(outcome.calls),
+               "the replayed events were processed before it returned: " + outcome.calls);
+};
+
+cases["a RAPL rollback returns once the restored permissions have settled"] = function () {
+    let outcome = transition("install", DELAYED_UDEV, false, false,
+                             { POWERTOYS_FAIL_TRIGGER: "yes" });
+    Harness.ok(outcome.status !== 0, "the failed replay fails the install");
+    Harness.equal(outcome.destination, "old rule\n", "the previous rule is restored");
+    Harness.ok(settledAfterLastTrigger(outcome.calls),
+               "and its replay was processed before it returned: " + outcome.calls);
+};
+
+cases["a RAPL removal returns once the revoked permissions have settled"] = function () {
+    let outcome = transition("uninstall", DELAYED_UDEV, true);
+    Harness.equal(outcome.status, 0, "the removal completes: " + outcome.stderr);
+    Harness.ok(settledAfterLastTrigger(outcome.calls),
+               "the replayed events were processed before it returned: " + outcome.calls);
+};
+
+cases["a competing RAPL removal waits for the install's events to settle"] = function () {
+    withScratch("powertoys-rapl-settle-race", directory => {
+        let bin = directory + "/bin";
+        let rules = directory + "/rules";
+        let log = directory + "/calls";
+        let tool = Harness.testsDir() + "/../tools/rapl-access.sh";
+        GLib.mkdir_with_parents(bin, 0o755);
+        GLib.mkdir_with_parents(rules, 0o755);
+        GLib.file_set_contents(directory + "/source.rules", "GROUP=@GROUP@\n");
+        GLib.file_set_contents(log, "");
+        writeExecutable(bin + "/udevadm", DELAYED_UDEV.replace(
+            "printf '%s\\n' \"udevadm $*\"", "printf '%s\\n' \"$POWERTOYS_ACTION $*\""));
+        let common = "PATH=\"" + bin + ":$PATH\" POWERTOYS_LOG=\"" + log + "\" " +
+            "POWERTOYS_POWERCAP_ROOT=\"" + directory + "/powercap\" DESTDIR= ";
+        let args = " \"" + directory + "/source.rules\" \"" + rules + "/99.rules\" adm \"" +
+            directory + "\"";
+        writeExecutable(directory + "/run-race",
+            "#!/bin/sh\n" +
+            common + "POWERTOYS_ACTION=install sh \"" + tool + "\" install" + args + " &\n" +
+            "installer=$!\n" +
+            "while ! grep -q '^install trigger' \"" + log + "\"; do sleep 0.01; done\n" +
+            common + "POWERTOYS_ACTION=uninstall sh \"" + tool + "\" uninstall" + args + " &\n" +
+            "uninstaller=$!\n" +
+            "wait \"$installer\"\n" +
+            "wait \"$uninstaller\"\n");
+        let outcome = Harness.settle(done => Privileged._spawn(
+            [directory + "/run-race"], (status, stderr) => done({ status: status,
+                                                                  stderr: stderr })),
+        "concurrent RAPL transitions with delayed events");
+        Harness.equal(outcome.status, 0, "both transitions complete: " + outcome.stderr);
+        let lines = Harness.readFile(log).trim().split("\n");
+        let settled = lines.indexOf("events settled");
+        let removal = lines.indexOf("uninstall control --reload");
+        Harness.ok(settled >= 0 && removal > settled,
+                   "the removal began only after the install's events settled: " +
+                   lines.join(" | "));
+    });
 };

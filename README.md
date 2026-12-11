@@ -265,7 +265,7 @@ command-line utilities.
 | Install source translations | gettext's `msgfmt`, but only when one or more `.po` files exist; this repository currently carries only the `.pot` template. |
 | Develop and check | `make`, `cjs` and `python3`; gettext for translation work, and Cinnamon's `cinnamon-xlet-makepot` for `make pot`. |
 | Install or remove privileged changes | root, `flock` and `python3`; gettext's `msgfmt` when the source tree contains one or more completed `.po` catalogues, so their policy-dialog strings can be embedded. |
-| Install or remove optional RAPL access | root, `getent` for live group validation and `udevadm` to reload and replay the powercap rules. |
+| Install or remove optional RAPL access | root, `getent` for live group validation and `udevadm` to reload and replay the powercap rules and wait until the replayed events are applied. |
 
 ### The applet
 

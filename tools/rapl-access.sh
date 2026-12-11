@@ -29,8 +29,11 @@ reload_rules() {
     udevadm control --reload
 }
 
+# A plain trigger only queues the events and returns before udev has applied
+# them, so the lock would be released, and success reported, while the live
+# permissions are still the old ones. --settle waits for exactly these events.
 trigger_powercap() {
-    udevadm trigger --subsystem-match=powercap
+    udevadm trigger --settle --subsystem-match=powercap
 }
 
 reset_live_permissions() {
