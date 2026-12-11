@@ -324,11 +324,26 @@ const SensorReader = class SensorReader {
         return result;
     }
 
+    /*
+     * What a fan's evidence of use is kept under: the physical device behind
+     * it, the chip and the input, wherever the class entry links to a device.
+     * hwmon slot numbers are handed out again, and keyed by slot a stopped fan
+     * that took over the number of one that had run inherited its flag; the
+     * same fan under a new number keeps its own. A fan with no device link
+     * has nothing more stable than its slot, so the chip goes with it.
+     */
+    _fanKey(sensor) {
+        return sensor.deviceIdentity
+            ? "device:" + sensor.deviceIdentity + ":" + sensor.chip + ":fan" + sensor.index
+            : "slot:" + sensor.id + ":" + sensor.chip;
+    }
+
     fan(sensor, readNumber) {
         let fault = sensor.faultPath ? readNumber(sensor.faultPath) : 0;
         let rpm = fault !== null && fault > 0 ? null : readNumber(sensor.path);
+        let key = this._fanKey(sensor);
         if (rpm !== null && rpm > 0)
-            this._fansThatHaveRun.add(sensor.id);
+            this._fansThatHaveRun.add(key);
         return {
             id: sensor.id,
             measure: sensor.measure,
@@ -342,7 +357,7 @@ const SensorReader = class SensorReader {
             /* A label is the driver's declaration that this input is wired.
              * An unlabelled input earns the same status after it has produced
              * a non-zero reading, and keeps it when the fan later stops. */
-            inUse: !!sensor.rawLabel || this._fansThatHaveRun.has(sensor.id),
+            inUse: !!sensor.rawLabel || this._fansThatHaveRun.has(key),
             rpm: rpm,
         };
     }

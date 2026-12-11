@@ -509,6 +509,39 @@ cases["an unlabelled fan stays known after it has run"] = function () {
     });
 };
 
+cases["a fan's evidence of use belongs to its device, not to its hwmon slot"] = function () {
+    /*
+     * hwmon numbers are handed out again. A stopped fan that took over the
+     * slot of one that had run used to inherit its in-use flag, and the menu
+     * showed a fan that was never wired; the same fan under a new number has
+     * to keep it.
+     */
+    let reader = new Sensors.SensorReader();
+    let fan = (slot, chip, device) => ({
+        id: "hwmon:" + slot + ":fan1", measure: "fan", chip: chip, index: "1",
+        deviceIdentity: device, rawLabel: null, path: "/" + slot + "/fan1_input",
+    });
+    let spinning = path => path === "/hwmon3/fan1_input" ? 1200 : 0;
+    let board = fan("hwmon3", "nct6798", "/sys/devices/platform/nct6775.656");
+    Harness.equal(reader.fan(board, spinning).inUse, true, "the board fan has run");
+
+    /* The board's driver unloads and a dock's fan controller takes hwmon3. */
+    let dock = fan("hwmon3", "dock_fan", "/sys/devices/pci0000:00/0000:00:14.0/usb3/dock");
+    Harness.equal(reader.fan(dock, () => 0).inUse, false,
+                  "a stopped fan in the reused slot has not been seen to run");
+
+    let returned = fan("hwmon5", "nct6798", "/sys/devices/platform/nct6775.656");
+    Harness.equal(reader.fan(returned, () => 0).inUse, true,
+                  "the board fan under its new number is still the fan that ran");
+
+    let unlinked = fan("hwmon7", "virtual_fan", null);
+    Harness.equal(reader.fan(unlinked, path => path === unlinked.path ? 900 : 0).inUse, true,
+                  "a fan with no device link is known by its slot");
+    let successor = fan("hwmon7", "other_fan", null);
+    Harness.equal(reader.fan(successor, () => 0).inUse, false,
+                  "and a different chip in that slot is not that fan");
+};
+
 cases["an unlabelled fan that has run survives a rediscovery"] = function () {
     on("machine", function () {
         let set = new Sensors.SensorSet();
