@@ -17,6 +17,8 @@
  */
 const PANEL_ICON_SIZE = 36;
 
+const Log = require("./lib/log.js");
+
 function _leftAlignedStyle(style) {
     let original = typeof style === "string" ? style : "";
     if (original.trim() === "")
@@ -294,5 +296,35 @@ const PanelAdapter = class PanelAdapter {
         this._beforeTooltip = function () {};
         this._onTooltip = function () {};
         this._applet = null;
+    }
+};
+
+/*
+ * The applet's handlers on shell objects, each held from the moment it is
+ * connected.
+ *
+ * The applet used to connect two actor signals in one expression and store
+ * both handles once both had succeeded, so a second registration that threw
+ * left the first callback connected with nothing naming it, and the rollback
+ * after a failed construction could not reach it. Here a handle is recorded
+ * as soon as connect() returns it, and release() lets go of every one that was
+ * - a refusal logged, the rest still disconnected.
+ */
+const ShellSignals = class ShellSignals {
+    constructor() {
+        this._held = [];
+    }
+
+    connect(object, name, handler) {
+        let id = object.connect(name, handler);
+        this._held.push({ object: object, name: name, id: id });
+        return id;
+    }
+
+    release() {
+        let held = this._held.splice(0).reverse();
+        for (let signal of held)
+            Log.release("the " + signal.name + " signal",
+                        () => signal.object.disconnect(signal.id));
     }
 };

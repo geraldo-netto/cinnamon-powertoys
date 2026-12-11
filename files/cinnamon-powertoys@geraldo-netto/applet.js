@@ -31,6 +31,7 @@ const SensorKinds = require("./lib/sensor-kinds.js");
 const Alerts = require("./lib/alerts.js");
 const Backlight = require("./lib/backlight.js");
 const Bluez = require("./lib/bluez.js");
+const CinnamonPanel = require("./lib/cinnamon-panel.js");
 const Collection = require("./lib/collection.js");
 const Cpu = require("./lib/cpu.js");
 const Ddc = require("./lib/ddc.js");
@@ -156,10 +157,7 @@ class PowerToysApplet extends Applet.TextIconApplet {
         this.menu = null;
         this._menuPresenter = null;
         this._hotkeys = null;
-        this._actorSignalIds = [];
-        this._iconTheme = null;
-        this._iconThemeId = 0;
-        this._monitorsId = 0;
+        this._shellSignals = new CinnamonPanel.ShellSignals();
         this._monitors = null;
         this._input = null;
         this._failures = new Log.FailureLog();
@@ -451,11 +449,11 @@ class PowerToysApplet extends Applet.TextIconApplet {
         this.menuManager = new PopupMenu.PopupMenuManager(this);
         this._createMenu(orientation);
 
-        this._actorSignalIds.push(
-            this.actor.connect("scroll-event",
-                               (actor, event) => this._input.onScroll(actor, event)),
-            this.actor.connect("button-press-event",
-                               (actor, event) => this._input.onButtonPress(actor, event)));
+        /* The middle click is not connected here: the shell's own handler
+         * runs first and consumes it, so it arrives through
+         * on_applet_middle_clicked instead. */
+        this._shellSignals.connect(this.actor, "scroll-event",
+                                   (actor, event) => this._input.onScroll(actor, event));
 
         /*
          * Which icon names exist is a fact about the current theme, and both
@@ -464,14 +462,14 @@ class PowerToysApplet extends Applet.TextIconApplet {
          * switching to a theme without the xapp set got blank device rows
          * until they restarted Cinnamon.
          */
-        this._iconTheme = Gtk.IconTheme.get_default();
-        this._iconThemeId = this._iconTheme.connect("changed", () => this._onIconThemeChanged());
+        this._shellSignals.connect(Gtk.IconTheme.get_default(), "changed",
+                                   () => this._onIconThemeChanged());
 
         /* Which screens exist is a fact about the desktop, and it is the only
          * warning there is that the monitors this applet found are no longer
          * the monitors that are there. */
-        this._monitorsId = Main.layoutManager.connect("monitors-changed",
-                                                      () => this._onMonitorsChanged());
+        this._shellSignals.connect(Main.layoutManager, "monitors-changed",
+                                   () => this._onMonitorsChanged());
 
     }
 
@@ -1314,6 +1312,19 @@ class PowerToysApplet extends Applet.TextIconApplet {
         this.menu.toggle();
     }
 
+    /*
+     * The middle click, as the shell delivers it.
+     *
+     * Cinnamon connects the actor's button-press-event in the base constructor
+     * and calls this from it - only for an enabled applet outside panel edit
+     * mode - then consumes the event. A second handler connected here ran after
+     * it, so in normal mode it never saw a middle click, and in edit mode it
+     * acted on one the shell had deliberately left alone.
+     */
+    on_applet_middle_clicked(event) {
+        this._input.onButtonPress(this.actor, event);
+    }
+
     /* Moving the applet to a vertical panel rebuilds the icon actor as well as
      * the menu, and the cache in PanelPresenter keys on what the icon should
      * be rather than on the actor holding it - so the redraw below would find
@@ -1368,19 +1379,7 @@ class PowerToysApplet extends Applet.TextIconApplet {
                 this._hotkeys.release();
         });
 
-        for (let id of this._actorSignalIds)
-            release("applet signal", () => this.actor.disconnect(id));
-        this._actorSignalIds = [];
-        if (this._iconThemeId) {
-            let id = this._iconThemeId;
-            this._iconThemeId = 0;
-            release("icon theme signal", () => this._iconTheme.disconnect(id));
-        }
-        if (this._monitorsId) {
-            let id = this._monitorsId;
-            this._monitorsId = 0;
-            release("monitor signal", () => Main.layoutManager.disconnect(id));
-        }
+        release("shell signals", () => this._shellSignals.release());
         release("menu", () => this._destroyMenu());
 
         destroy("_upower", "UPower monitor");

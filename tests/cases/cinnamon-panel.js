@@ -2,6 +2,7 @@
 
 const Harness = imports.harness;
 const CinnamonPanel = Harness.requireXlet("./lib/cinnamon-panel.js");
+const Log = Harness.requireXlet("./lib/log.js");
 
 var cases = {};
 
@@ -312,4 +313,92 @@ cases["missing shell capabilities degrade without throwing"] = function () {
     Harness.ok(!panel.setBatteryIcon("battery", {}), "no private icon actor invented");
     panel.setBatteryIcon("battery-full", {}, "/not/an/icon");
     panel.destroy();
+};
+
+/* Something to connect to, which numbers its handlers and can be told to
+ * refuse a given signal. */
+function emitter(name, refuse) {
+    let state = { name: name, connected: [], disconnected: [] };
+    state.connect = (signal, handler) => {
+        if (signal === refuse)
+            throw new Error(name + " will not take " + signal);
+        state.connected.push(signal);
+        return state.connected.length;
+    };
+    state.disconnect = id => state.disconnected.push(id);
+    return state;
+}
+
+cases["a shell signal is disconnectable from the moment it is connected"] = function () {
+    /*
+     * The applet stored its actor handles only after every connection had
+     * succeeded, so a later registration that threw stranded the earlier
+     * callbacks: the rollback had nothing naming them to disconnect.
+     */
+    let actor = emitter("actor");
+    let theme = emitter("theme", "changed");
+    let signals = new CinnamonPanel.ShellSignals();
+    signals.connect(actor, "scroll-event", () => {});
+    Harness.throws(() => signals.connect(theme, "changed", () => {}),
+                   "the failing registration is not hidden");
+    signals.release();
+    Harness.deepEqual(actor.disconnected, [1], "the handler connected before it is let go of");
+    Harness.deepEqual(theme.disconnected, [], "and nothing is disconnected that never connected");
+    signals.release();
+    Harness.deepEqual(actor.disconnected, [1], "a second release disconnects nothing twice");
+};
+
+cases["one refused disconnection does not keep the rest connected"] = function () {
+    let first = emitter("first");
+    let second = emitter("second");
+    second.disconnect = () => { throw new Error("already gone"); };
+    let third = emitter("third");
+    let signals = new CinnamonPanel.ShellSignals();
+    signals.connect(first, "a", () => {});
+    signals.connect(second, "b", () => {});
+    signals.connect(third, "c", () => {});
+    let lines = [];
+    Log.setSink(line => lines.push(line));
+    try {
+        signals.release();
+    } finally {
+        Log.setSink(null);
+    }
+    Harness.deepEqual([first.disconnected, third.disconnected], [[1], [1]],
+                      "both neighbours of the refusal are released");
+    Harness.equal(lines.length, 1, "and the refusal is logged");
+};
+
+cases["the middle click reaches the applet through the shell's own hook"] = function () {
+    /*
+     * Cinnamon connects the applet actor's button-press-event before any
+     * subclass code runs, calls on_applet_middle_clicked from it and consumes
+     * the event in normal panel mode, so a second handler the applet
+     * connected never saw a middle click there - and did see one in edit
+     * mode, where the shell deliberately acts on nothing.
+     */
+    let source = Harness.shellSource();
+    Harness.ok(source.indexOf('"button-press-event"') < 0,
+               "the applet connects no button-press handler of its own");
+    Harness.ok(/\n    on_applet_middle_clicked\(event\) \{\n[^}]*this\._input\.onButtonPress\(this\.actor, event\)/
+                   .test(source),
+               "the configured action is routed from the shell's hook");
+    Harness.ok(source.indexOf("this._shellSignals.connect(this.actor, \"scroll-event\"") >= 0,
+               "the remaining actor signal is held from the moment it is connected");
+
+    let installed = "/usr/share/cinnamon/js/ui/applet.js";
+    if (!imports.gi.GLib.file_test(installed, imports.gi.GLib.FileTest.EXISTS))
+        Harness.skip("no installed Cinnamon to read the dispatch order from");
+    let shell = Harness.readFile(installed);
+    let handler = shell.slice(shell.indexOf("_onButtonPressEvent (actor, event) {"));
+    handler = handler.slice(0, handler.indexOf("\n    }\n"));
+    let disabled = handler.indexOf("if (!this._applet_enabled)");
+    let editMode = handler.indexOf("if (!this._draggable.inhibit)");
+    let middle = handler.indexOf("this.on_applet_middle_clicked(event)");
+    Harness.ok(disabled >= 0 && editMode > disabled && middle > editMode,
+               "the installed shell turns away disabled applets and edit mode " +
+               "before it calls the middle-click hook");
+    Harness.ok(shell.indexOf("this.actor.connect('button-press-event', " +
+                             "Lang.bind(this, this._onButtonPressEvent))") >= 0,
+               "and connects that handler in the base constructor, ahead of the applet");
 };
