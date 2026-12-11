@@ -128,26 +128,42 @@ write_node() {
 # The plan has already been completely validated. Remember successful writes
 # in reverse order, restore them after the first refusal, and tell the caller
 # whether that restoration itself completed.
+#
+# A catchable termination is the other way a plan can stop halfway: killed
+# between two writes, the helper would leave the first applied and say
+# nothing. So for the length of the plan a signal is only noted. No further
+# write starts once it has arrived, and an interrupted plan is undone exactly
+# like a refused one - whether it arrived before the last write or after it -
+# and reported with the same two outcomes.
 apply_transaction() {
     transaction_plan=$1
     transaction_applied=
     transaction_failed=
+    transaction_interrupted=
     transaction_tab=$(printf '\t')
+    trap 'transaction_interrupted=yes' HUP INT TERM
     while IFS="$transaction_tab" read -r transaction_node transaction_old transaction_new; do
         [ "$transaction_old" = "$transaction_new" ] && continue
+        [ -z "$transaction_interrupted" ] || break
         if try_write "$transaction_node" "$transaction_new"; then
             transaction_record="$transaction_node	$transaction_old"
             transaction_applied="$transaction_record${transaction_applied:+
 $transaction_applied}"
         else
-            transaction_failed=$transaction_node
+            transaction_failed="write refused: $transaction_node"
             break
         fi
     done <<EOF
 $transaction_plan
 EOF
 
-    [ -z "$transaction_failed" ] && return 0
+    if [ -z "$transaction_failed" ] && [ -n "$transaction_interrupted" ]; then
+        transaction_failed="interrupted by a signal"
+    fi
+    if [ -z "$transaction_failed" ]; then
+        trap - HUP INT TERM
+        return 0
+    fi
 
     transaction_rollback_failed=
     if [ -n "$transaction_applied" ]; then
@@ -161,9 +177,9 @@ EOF
     fi
 
     if [ -n "$transaction_rollback_failed" ]; then
-        die rollback-failed "write refused: $transaction_failed; restoration refused: $transaction_rollback_failed"
+        die rollback-failed "$transaction_failed; restoration refused: $transaction_rollback_failed"
     fi
-    die change-failed-restored "write refused: $transaction_failed; previous settings restored"
+    die change-failed-restored "$transaction_failed; previous settings restored"
 }
 
 # validate_policy_node <policy path> <node> <choices node> <value> <all|exposed>
