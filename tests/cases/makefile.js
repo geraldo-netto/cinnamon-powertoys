@@ -678,3 +678,127 @@ cases["the phony list and the targets are the same set"] = function () {
     Harness.deepEqual(phony.filter(name => names.indexOf(name) < 0), [],
                       "and a phony name that is no longer a target is half a rename");
 };
+
+/* An output directory the caller names is theirs: earlier releases and
+ * anything else kept there survive a failed run, a path with a space in it is
+ * one path, and the directories either side of it are not touched. Each case
+ * works in a copy carrying only what its target reads. */
+function makeTree(directory, entries) {
+    let copy = directory + "/tree";
+    GLib.mkdir_with_parents(copy, 0o755);
+    let copied = Harness.settle(done => Privileged._spawn(
+        ["sh", "-c", 'from=$1; to=$2; shift 2; cd "$from" && cp -R "$@" "$to"',
+         "tree-copy", Harness.testsDir() + "/..", copy].concat(entries),
+        (status, stderr) => done({ status: status, stderr: stderr })), "the tree copy");
+    Harness.equal(copied.status, 0, "the tree was copied: " + copied.stderr);
+    return copy;
+}
+
+function makeIn(tree, args) {
+    return Harness.settle(done => Privileged._spawn(
+        ["make", "-s", "-C", tree].concat(args),
+        (status, stderr, stdout) => done({ status: status, stderr: stderr,
+                                           stdout: stdout || "" })),
+    "make " + args.join(" "));
+}
+
+function exists(path) {
+    return GLib.file_test(path, GLib.FileTest.EXISTS);
+}
+
+function withScratch(prefix, body) {
+    let directory = GLib.dir_make_tmp(prefix + "-XXXXXX");
+    try {
+        return body(directory);
+    } finally {
+        GLib.spawn_sync(null, ["rm", "-rf", directory], null,
+                        GLib.SpawnFlags.SEARCH_PATH, null);
+    }
+}
+
+const PACKAGE_INPUTS = ["Makefile", "files", "polkit", "tools", "info.json",
+                        "README.md", "screenshot.png"];
+
+function sentinels(directory, names) {
+    for (let name of names) {
+        GLib.mkdir_with_parents(directory + "/" + name, 0o755);
+        GLib.file_set_contents(directory + "/" + name + "/keep", name + "\n");
+    }
+}
+
+cases["a failed release build keeps what its output directory held"] = function () {
+    withScratch("powertoys-dist-failure", directory => {
+        let tree = makeTree(directory, PACKAGE_INPUTS);
+        GLib.unlink(tree + "/screenshot.png");
+        sentinels(directory, ["out", "put", "out put"]);
+        let release = directory + "/out put/" + "cinnamon-powertoys@geraldo-netto-0.0.1.zip";
+        GLib.file_set_contents(release, "an earlier release\n");
+        let outcome = makeIn(tree, ["dist", "DIST_DIR=" + directory + "/out put"]);
+        Harness.ok(outcome.status !== 0, "a missing wrapper asset fails the build");
+        for (let name of ["out", "put", "out put"])
+            Harness.equal(exists(directory + "/" + name + "/keep"), true,
+                          name + "/keep survived the failed build");
+        Harness.equal(Harness.readFile(release), "an earlier release\n",
+                      "the earlier release is intact");
+    });
+};
+
+cases["a release build publishes only its own archive and checksum"] = function () {
+    withScratch("powertoys-dist-success", directory => {
+        let tree = makeTree(directory, PACKAGE_INPUTS);
+        sentinels(directory, ["out", "put", "out put"]);
+        let release = directory + "/out put/" + "cinnamon-powertoys@geraldo-netto-0.0.1.zip";
+        GLib.file_set_contents(release, "an earlier release\n");
+        let outcome = makeIn(tree, ["dist", "DIST_DIR=" + directory + "/out put"]);
+        Harness.equal(outcome.status, 0, "the build completes: " + outcome.stderr);
+        for (let name of ["out", "put", "out put"])
+            Harness.equal(exists(directory + "/" + name + "/keep"), true,
+                          name + "/keep survived the build");
+        Harness.equal(Harness.readFile(release), "an earlier release\n",
+                      "an earlier release beside the new one is kept");
+        let version = JSON.parse(Harness.readFile(tree + "/files/" +
+            "cinnamon-powertoys@geraldo-netto/metadata.json")).version;
+        let archive = directory + "/out put/cinnamon-powertoys@geraldo-netto-" +
+            version + ".zip";
+        Harness.equal(exists(archive), true, "the archive is in the named directory");
+        Harness.equal(exists(archive + ".sha256"), true, "and so is its checksum");
+        let listing = Harness.settle(done => Privileged._spawn(
+            ["ls", "-A", directory + "/out put"],
+            (status, stderr, stdout) => done(stdout || "")), "the output listing");
+        Harness.deepEqual(listing.trim().split("\n").sort(),
+                          ["cinnamon-powertoys@geraldo-netto-0.0.1.zip",
+                           "cinnamon-powertoys@geraldo-netto-" + version + ".zip",
+                           "cinnamon-powertoys@geraldo-netto-" + version + ".zip.sha256",
+                           "keep"].sort(),
+                          "and nothing temporary was left beside them");
+    });
+};
+
+/* The coverage target over a stand-in run, so the case measures the recipe
+ * and does not run the whole suite inside itself. */
+function coverageIn(directory, runSource) {
+    let tree = makeTree(directory, ["Makefile", "files", "tools"]);
+    GLib.mkdir_with_parents(tree + "/tests", 0o755);
+    GLib.file_set_contents(tree + "/tests/run.js", runSource);
+    return makeIn(tree, ["coverage", "COVERAGE_DIR=" + directory + "/measure results"]);
+}
+
+cases["a failed coverage run keeps what its output directory held"] = function () {
+    withScratch("powertoys-coverage-failure", directory => {
+        sentinels(directory, ["measure", "results", "measure results"]);
+        GLib.mkdir_with_parents(directory + "/measure results/modules", 0o755);
+        GLib.file_set_contents(directory + "/measure results/modules/stale.js", "stale\n");
+        let outcome = coverageIn(directory,
+            "print('the stand-in suite failed');\nimports.system.exit(1);\n");
+        Harness.ok(outcome.status !== 0, "the failed run fails the target");
+        Harness.ok(outcome.stdout.indexOf("the stand-in suite failed") >= 0,
+                   "its log is shown: " + outcome.stdout + outcome.stderr);
+        for (let name of ["measure", "results", "measure results"])
+            Harness.equal(exists(directory + "/" + name + "/keep"), true,
+                          name + "/keep survived the failed run");
+        Harness.equal(exists(directory + "/measure results/run.log"), true,
+                      "the log is written inside the one named directory");
+        Harness.equal(exists(directory + "/measure results/modules/stale.js"), false,
+                      "an earlier run's measured copies are this target's to clear");
+    });
+};

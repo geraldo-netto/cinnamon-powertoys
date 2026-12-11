@@ -257,20 +257,31 @@ check:
 # Separate from check because it runs the whole suite a second time and needs
 # the interpreter's coverage machinery, which the parse check and the tests do
 # not. The gate is COVERAGE_MIN, per function.
+#
+# COVERAGE_DIR may already hold other things, and may be named with a space in
+# it. The run clears only what it writes there itself - the measured copies,
+# the copies cjs keeps of the tools it measured, the lcov and the two logs -
+# and every use of the path is one quoted word, resolved by the shell rather
+# than split by Make's abspath.
 coverage:
 	@command -v cjs >/dev/null 2>&1 || { echo "cjs not found, install the cjs package"; exit 1; }
-	@rm -rf $(COVERAGE_DIR)
-	@mkdir -p $(COVERAGE_DIR)/modules
-	@POWERTOYS_COVERAGE_DIR=$(abspath $(COVERAGE_DIR))/modules \
-		cjs --coverage-prefix=$(abspath $(COVERAGE_DIR))/modules \
-		    --coverage-prefix=$(abspath tools) \
-		    --coverage-output=$(abspath $(COVERAGE_DIR)) \
-		    tests/run.js > $(COVERAGE_DIR)/run.log 2>&1 || \
-		{ cat $(COVERAGE_DIR)/run.log; exit 1; }
-	@report_status=0; \
-		cjs tools/coverage-report.js $(COVERAGE_DIR) --min $(COVERAGE_MIN) \
-		    > $(COVERAGE_DIR)/report.log 2>&1 || report_status=$$?; \
-		cat $(COVERAGE_DIR)/report.log; \
+	@set -e; \
+		mkdir -p -- "$(COVERAGE_DIR)"; \
+		coverage_dir=$$(cd -- "$(COVERAGE_DIR)" && pwd); \
+		rm -rf -- "$$coverage_dir/modules" "$$coverage_dir/tools"; \
+		rm -f -- "$$coverage_dir/coverage.lcov" "$$coverage_dir/run.log" \
+		    "$$coverage_dir/report.log"; \
+		mkdir -- "$$coverage_dir/modules"; \
+		POWERTOYS_COVERAGE_DIR="$$coverage_dir/modules" \
+		cjs --coverage-prefix="$$coverage_dir/modules" \
+		    --coverage-prefix="$(CURDIR)/tools" \
+		    --coverage-output="$$coverage_dir" \
+		    tests/run.js > "$$coverage_dir/run.log" 2>&1 || \
+		{ cat -- "$$coverage_dir/run.log"; exit 1; }; \
+		report_status=0; \
+		cjs tools/coverage-report.js "$$coverage_dir" --min $(COVERAGE_MIN) \
+		    > "$$coverage_dir/report.log" 2>&1 || report_status=$$?; \
+		cat -- "$$coverage_dir/report.log"; \
 		exit $$report_status
 
 # Break the code on purpose and see whether the suite notices.
@@ -304,8 +315,11 @@ mutants:
 # three wrapper assets - checked first against the same layout, policy and
 # helper-path rules `make check` applies, so a release cannot be cut from a
 # tree those would reject. Deliberately not part of check: it writes output.
+#
+# DIST_DIR is the caller's directory and is never cleared: earlier releases and
+# anything else kept there stay. The tool publishes this version's archive and
+# checksum by renaming each into place once both are complete.
 dist:
-	@rm -rf $(DIST_DIR)
 	@python3 $(PACKAGE_TOOL) --uuid "$(UUID)" --policy "polkit/$(POLICY)" \
 		--helper "$(HELPER_PATH)" --output "$(DIST_DIR)"
 

@@ -263,8 +263,8 @@ cases["the release target and its job are wired to the tool"] = function () {
     Harness.ok(makefile.indexOf("PACKAGE_TOOL := tools/build-package.py") >= 0,
                "the Makefile names the packaging tool once");
     Harness.ok(/^dist:$/m.test(makefile), "and exposes it as make dist");
-    Harness.ok(makefile.indexOf("rm -rf $(DIST_DIR)") >= 0,
-               "which starts from an empty output directory");
+    Harness.ok(!/rm -[a-z]*r[a-z]* .*DIST_DIR/.test(makefile),
+               "which never clears the caller's output directory");
 
     let workflow = Harness.readFile(root() + "/.github/workflows/check.yml");
     Harness.ok(/^ {2}package:$/m.test(workflow), "the workflow builds the package");

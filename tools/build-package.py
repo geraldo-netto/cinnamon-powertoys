@@ -16,10 +16,12 @@ not shipped; the archive is the evidence of that rather than the intention.
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import stat
 import subprocess
 import sys
+import tempfile
 import zipfile
 
 # The earliest timestamp the zip format can record. Any fixed value would do;
@@ -120,6 +122,15 @@ def write_archive(entries: list[tuple[str, Path]], destination: Path) -> None:
             archive.writestr(info, source.read_bytes())
 
 
+def staged_file(directory: Path, name: str) -> Path:
+    descriptor, path = tempfile.mkstemp(prefix=f".{name}.", dir=directory)
+    os.close(descriptor)
+    # A published file's mode is stated, like every mode inside the archive,
+    # not the owner-only mode a temporary file is created with.
+    os.chmod(path, 0o644)
+    return Path(path)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", type=Path, default=Path("."))
@@ -135,14 +146,28 @@ def main() -> int:
     policy = (root / args.policy).resolve()
     run_check(root, ["python3", "tools/check-policy.py", str(policy), args.helper])
     check_paths(root, args.uuid, policy, args.helper)
+    entries = payload(root, args.uuid)
 
+    # The output directory is the caller's: earlier releases and anything else
+    # kept there stay. This run owns two names in it, and each is written under
+    # a temporary name beside it and renamed into place only once both exist.
     args.output.mkdir(parents=True, exist_ok=True)
     archive = args.output / f"{args.uuid}-{metadata['version']}.zip"
-    write_archive(payload(root, args.uuid), archive)
-
-    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     checksum = archive.with_name(archive.name + ".sha256")
-    checksum.write_text(f"{digest}  {archive.name}\n", encoding="utf-8")
+    staged = []
+    try:
+        staged_archive = staged_file(args.output, archive.name)
+        staged.append(staged_archive)
+        write_archive(entries, staged_archive)
+        digest = hashlib.sha256(staged_archive.read_bytes()).hexdigest()
+        staged_checksum = staged_file(args.output, checksum.name)
+        staged.append(staged_checksum)
+        staged_checksum.write_text(f"{digest}  {archive.name}\n", encoding="utf-8")
+        os.replace(staged_archive, archive)
+        os.replace(staged_checksum, checksum)
+    finally:
+        for path in staged:
+            path.unlink(missing_ok=True)
 
     print(f"package ok   {archive}")
     print(f"             {digest}")
