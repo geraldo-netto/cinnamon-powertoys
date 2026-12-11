@@ -162,10 +162,13 @@ class PowerToysApplet extends Applet.TextIconApplet {
         this._input = null;
         this._failures = new Log.FailureLog();
 
+        /* The subclass's own resources first, then what the base constructor
+         * acquired, whose ordinary removal only runs for a placed applet. */
         try {
             this._initialize(metadata, orientation, instanceId, backends);
         } catch (error) {
             this._teardown();
+            CinnamonPanel.releaseUnplacedApplet(this, global.settings);
             throw error;
         }
     }

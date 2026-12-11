@@ -402,3 +402,77 @@ cases["the middle click reaches the applet through the shell's own hook"] = func
                              "Lang.bind(this, this._onButtonPressEvent))") >= 0,
                "and connects that handler in the base constructor, ahead of the applet");
 };
+
+/* What Cinnamon's base Applet._init leaves on an applet, recording what is
+ * done to each part. */
+function baseApplet(calls, refuse) {
+    let part = name => () => {
+        calls.push(name);
+        if (name === refuse)
+            throw new Error(name + " refused");
+    };
+    let contextMenu = { destroy: part("context menu destroyed") };
+    return {
+        _panelEditModeChangedId: 41,
+        _applet_context_menu: contextMenu,
+        _menuManager: {
+            removeMenu: menu => {
+                Harness.equal(menu, contextMenu, "the context menu is the one unregistered");
+                part("context menu unregistered")();
+            },
+        },
+        actor: { destroy: part("actor destroyed") },
+    };
+}
+
+cases["an applet that never reached the panel lets go of what its base acquired"] = function () {
+    /*
+     * A constructor that throws after Cinnamon's base initialization never
+     * returns an applet for the shell to remove, so the base's own removal -
+     * the global panel-edit-mode handler, the context menu in the UI group,
+     * the actor and the tooltip that dies with it - never ran.
+     */
+    let calls = [];
+    let settings = { disconnect: id => calls.push("panel-edit-mode " + id + " disconnected") };
+    let applet = baseApplet(calls);
+    CinnamonPanel.releaseUnplacedApplet(applet, settings);
+    Harness.deepEqual(calls, [
+        "panel-edit-mode 41 disconnected",
+        "context menu unregistered",
+        "context menu destroyed",
+        "actor destroyed",
+    ], "each base resource is released exactly once");
+
+    calls.length = 0;
+    applet.actor = null;
+    CinnamonPanel.releaseUnplacedApplet(applet, settings);
+    Harness.deepEqual(calls, [], "and a second call releases nothing again");
+};
+
+cases["one base release that throws does not strand the others"] = function () {
+    let calls = [];
+    let settings = { disconnect: () => { throw new Error("no such handler"); } };
+    let applet = baseApplet(calls, "context menu unregistered");
+    let lines = [];
+    Log.setSink(line => lines.push(line));
+    try {
+        CinnamonPanel.releaseUnplacedApplet(applet, settings);
+    } finally {
+        Log.setSink(null);
+    }
+    Harness.deepEqual(calls, ["context menu unregistered", "context menu destroyed",
+                              "actor destroyed"],
+                      "the menu and the actor are still released");
+    Harness.equal(lines.length, 2, "and both refusals are logged");
+};
+
+cases["a failed construction releases the applet's resources and then the base's"] = function () {
+    let source = Harness.shellSource();
+    let start = source.indexOf("constructor(metadata, orientation");
+    let constructor = source.slice(start, source.indexOf("\n    _initialize(metadata", start));
+    let teardown = constructor.indexOf("this._teardown();");
+    let base = constructor.indexOf("CinnamonPanel.releaseUnplacedApplet(this, global.settings);");
+    Harness.ok(teardown >= 0 && base > teardown,
+               "the subclass teardown runs first, then the base release, before the rethrow");
+    Harness.ok(constructor.indexOf("throw error;") > base, "and the failure is still reported");
+};

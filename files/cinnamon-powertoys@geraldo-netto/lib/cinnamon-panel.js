@@ -328,3 +328,37 @@ const ShellSignals = class ShellSignals {
                         () => signal.object.disconnect(signal.id));
     }
 };
+
+/*
+ * What Cinnamon's base Applet constructor acquired, for an applet that will
+ * never reach the panel.
+ *
+ * The shell removes a placed applet through _onAppletRemovedFromPanel, which
+ * disconnects the base's handler on the global panel-edit-mode setting before
+ * calling on_applet_removed_from_panel. A constructor that throws after the
+ * base initialization never returns an applet to remove, so that handler
+ * stayed connected for the session, holding the dead applet, and the context
+ * menu the base put in the UI group stayed there. This is that removal for the
+ * unplaced case: the handler, the context menu, and the actor - which takes
+ * the tooltip and the drag handle with it. Each release is contained and
+ * forgotten, so a second call does nothing.
+ */
+function releaseUnplacedApplet(applet, settings) {
+    let editModeId = applet._panelEditModeChangedId;
+    applet._panelEditModeChangedId = 0;
+    if (editModeId)
+        Log.release("the panel-edit-mode signal", () => settings.disconnect(editModeId));
+
+    let contextMenu = applet._applet_context_menu;
+    applet._applet_context_menu = null;
+    if (contextMenu) {
+        Log.release("the context menu registration",
+                    () => applet._menuManager.removeMenu(contextMenu));
+        Log.release("the context menu", () => contextMenu.destroy());
+    }
+
+    let actor = applet.actor;
+    applet.actor = null;
+    if (actor)
+        Log.release("the applet actor", () => actor.destroy());
+}
