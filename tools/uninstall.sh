@@ -169,7 +169,9 @@ if raw.startswith("@as "):
     raw = raw[4:]
 entries = ast.literal_eval(raw)
 uuid = os.environ["POWERTOYS_UUID"]
-print(repr([entry for entry in entries if uuid not in entry.split(":")]))
+# !UUID is the same applet, force-enabled past its version check.
+ours = {uuid, "!" + uuid}
+print(repr([entry for entry in entries if ours.isdisjoint(entry.split(":"))]))
 ')
 fi
 

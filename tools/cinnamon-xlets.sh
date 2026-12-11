@@ -29,7 +29,10 @@ try:
 except (KeyError, SyntaxError, ValueError):
     sys.exit(2)
 
-sys.exit(0 if os.environ["POWERTOYS_XLET_UUID"] in uuids else 1)
+# Cinnamon lists an applet enabled regardless of its version check as !UUID
+# (appletManager strips the mark for real_uuid); it is the same applet.
+uuid = os.environ["POWERTOYS_XLET_UUID"]
+sys.exit(0 if uuid in uuids or "!" + uuid in uuids else 1)
 '
     cinnamon_xlet_status=$?
     [ "$cinnamon_xlet_status" -le 2 ] || cinnamon_xlet_status=2

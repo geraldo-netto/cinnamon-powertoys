@@ -183,7 +183,9 @@ function scratch(options, body) {
                 GLib.file_set_contents(bin + "/gsettings",
                     "#!/bin/sh\n" +
                     "if [ \"$1\" = get ]; then\n" +
-                    "  echo \"['panel1:left:0:" + UUID + ":7', 'panel1:right:0:menu@cinnamon.org:8']\"\n" +
+                    "  echo \"" + (options.enabledApplets ||
+                        "['panel1:left:0:" + UUID + ":7', 'panel1:right:0:menu@cinnamon.org:8']") +
+                    "\"\n" +
                     "else printf '%s' \"$4\" > '" + settings + "'; touch '" + disabled + "'; fi\n");
                 GLib.chmod(bin + "/gsettings", 0o700);
                 GLib.file_set_contents(bin + "/gdbus",
@@ -202,7 +204,8 @@ function scratch(options, body) {
                     (options.uninstallNotRunning ?
                         "    echo '(@as [],)' ;;\n" :
                         "    if [ -f '" + disabled + "' ]; then echo '(@as [],)';\n" +
-                        "    else echo \"(['" + UUID + "'],)\"; fi;;\n") +
+                        "    else echo \"(['" + (options.runningUuid || UUID) +
+                        "'],)\"; fi;;\n") +
                     "esac\n");
                 GLib.chmod(bin + "/gdbus", 0o700);
                 options.enabledState = settings;
@@ -353,6 +356,10 @@ cases["running xlet membership compares decoded array elements"] = function () {
                       "the exact array member is a match");
         Harness.equal(query("(@as [],)").status, 1,
                       "the annotated empty GVariant is a valid absent answer");
+        Harness.equal(query("(['menu@cinnamon.org', '!" + UUID + "'],)").status, 0,
+                      "a force-enabled definition is the same applet");
+        Harness.equal(query("(['!prefix-" + UUID + "', '" + UUID + "-fork'],)").status, 1,
+                      "a similarly named applet, marked or not, is not");
         Harness.equal(query("not a variant").status, 2,
                       "malformed serialized state is an observation failure");
     } finally {
@@ -579,6 +586,32 @@ cases["a live uninstall disables the applet before deleting it"] = function () {
         Harness.ok(enabled.indexOf("menu@cinnamon.org") >= 0, "other applets were preserved");
         Harness.equal(read(options.uninstallThemeState), "1",
                       "the committed removal reloads the retained stylesheet once");
+    });
+};
+
+cases["a live uninstall removes a force-enabled panel entry"] = function () {
+    /* Cinnamon spells an applet enabled regardless of its version check as
+     * `!UUID`, both in enabled-applets and in GetRunningXletUUIDs. */
+    let options = {
+        uninstallRuntime: true,
+        runningUuid: "!" + UUID,
+        enabledApplets: "['panel1:left:0:!" + UUID + ":7', " +
+            "'panel1:left:1:" + UUID + ":9', " +
+            "'panel1:right:0:!prefix-" + UUID + ":8', " +
+            "'panel1:right:1:" + UUID + "-fork:10']",
+    };
+    scratch(options, tree => {
+        let outcome = uninstall(tree, true);
+        Harness.equal(outcome.status, 0, "the coordinated uninstall completed: " + outcome.stderr);
+        Harness.equal(GLib.file_test(tree.target, GLib.FileTest.EXISTS), false,
+                      "the source was removed after the marked instance unloaded");
+        let enabled = read(options.enabledState);
+        Harness.equal(enabled.indexOf(":!" + UUID + ":"), -1, "the marked entry was removed");
+        Harness.equal(enabled.indexOf(":" + UUID + ":"), -1, "and the unmarked one");
+        Harness.ok(enabled.indexOf("!prefix-" + UUID) >= 0,
+                   "a marked applet with a similar name was kept: " + enabled);
+        Harness.ok(enabled.indexOf(UUID + "-fork") >= 0,
+                   "and so was an unmarked one: " + enabled);
     });
 };
 
