@@ -263,7 +263,7 @@ command-line utilities.
 | Install or upgrade | `flock` for the deployment transaction. `gdbus` and `python3` are required to parse exact running-applet membership, replace and reload an existing live install safely; without `gdbus`, only a first or staged install can proceed. |
 | Uninstall from a live session | `flock`, `gdbus`, `gsettings` and `python3`, so the script can disable the exact panel entry, verify that Cinnamon unloaded it and roll back on failure. A `DESTDIR` package-image uninstall does not touch the session and does not need the last three. |
 | Install source translations | gettext's `msgfmt`, but only when one or more `.po` files exist; this repository currently carries only the `.pot` template. |
-| Develop and check | `make`, `cjs` and `python3`; gettext for translation work, and Cinnamon's `cinnamon-xlet-makepot` for `make pot`. |
+| Develop and check | `make`, `cjs` with the UPower typelib, `python3`, `shellcheck`, `flake8` and `unzip`, which `make check` requires rather than skips; gettext for translation work, and Cinnamon's `cinnamon-xlet-makepot` for `make pot`. |
 | Install or remove privileged changes | root, `flock` and `python3`; gettext's `msgfmt` when the source tree contains one or more completed `.po` catalogues, so their policy-dialog strings can be embedded. |
 | Install or remove optional RAPL access | root, `getent` for live group validation and `udevadm` to reload and replay the powercap rules and wait until the replayed events are applied. |
 
@@ -303,7 +303,7 @@ uninstall does not have and must not ask for.
 
 ```sh
 sudo apt install cjs gettext gir1.2-upowerglib-1.0 make python3 \
-    python3-flake8 shellcheck
+    python3-flake8 shellcheck unzip
 make check
 ```
 
@@ -316,7 +316,8 @@ every installation script, and `flake8` the Python tools beside them:
 `tools/shell-syntax.sh` says each script parses, one script per `sh -n` call,
 and those two say whether it means what it looks like.
 `make check` fails when either is missing rather than skipping the gate, so
-neither is optional. `cinnamon-xlet-makepot`, which `make pot`
+neither is optional. Nor is `unzip`: the packaging cases read the built
+archive through it. `cinnamon-xlet-makepot`, which `make pot`
 calls, ships in the `cinnamon` package itself and so is already there on the
 desktop this is written for.
 

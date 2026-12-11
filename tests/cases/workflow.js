@@ -68,3 +68,16 @@ cases["the README describes the workflow's triggers"] = function () {
     Harness.ok(/started by hand|manually dispatched|manual dispatch/.test(text),
                "and says the workflow is started by hand");
 };
+
+/* Every package the check job installs is one `make check` needs, so the
+ * developer install command names each of them too. */
+cases["the developer install command names every package the check job installs"] = function () {
+    let installed = workflow("check.yml").match(
+        /apt-get install --no-install-recommends -y \\\n\s*([^\n]+)/);
+    Harness.ok(installed !== null, "the check job installs its packages");
+    let command = readme().match(/sudo apt install ([^`]*?)\nmake check/);
+    Harness.ok(command !== null, "the README gives a developer install command");
+    let named = command[1].replace(/\\\n/g, " ").split(/\s+/).filter(word => word !== "");
+    for (let name of installed[1].trim().split(/\s+/))
+        Harness.ok(named.indexOf(name) >= 0, "the README install command names " + name);
+};
