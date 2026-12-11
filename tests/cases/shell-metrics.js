@@ -13,11 +13,18 @@ function fullShell() {
                 Harness.equal(actor, ACTOR, "the applet's own actor picks the monitor");
                 return { index: 1, width: 1920 };
             },
-            getWorkAreaForMonitor: index => ({ width: 1600 + index }),
             primaryMonitor: { index: 0, width: 1024 },
         },
         actor: ACTOR,
-        global: { ui_scale: 2, stage: {} },
+        global: {
+            ui_scale: 2,
+            stage: {},
+            workspace_manager: {
+                get_active_workspace: () => ({
+                    get_work_area_for_monitor: index => ({ width: 1600 + index }),
+                }),
+            },
+        },
         st: { ThemeContext: { get_for_stage: () => ({ scale_factor: 3 }) } },
         gio: {
             SettingsSchemaSource: { get_default: () => ({ lookup: () => ({}) }) },
@@ -43,18 +50,11 @@ cases["a shell without findMonitorForActor falls back to the primary monitor"] =
                   "the primary monitor's work area is used instead");
 };
 
-cases["a shell without getWorkAreaForMonitor falls back to the monitor width"] = function () {
+cases["a shell without a workspace manager falls back to the monitor width"] = function () {
     let shell = fullShell();
-    delete shell.layout.getWorkAreaForMonitor;
+    delete shell.global.workspace_manager;
     Harness.equal(ShellMetrics.menuConstraints(shell).availableWidth, 1920,
                   "the whole monitor is the last width available");
-};
-
-cases["a work area with no width falls back to the monitor width"] = function () {
-    let shell = fullShell();
-    shell.layout.getWorkAreaForMonitor = () => ({ width: 0 });
-    Harness.equal(ShellMetrics.menuConstraints(shell).availableWidth, 1920,
-                  "an empty answer is not a width");
 };
 
 cases["a layout manager that throws leaves the width unknown"] = function () {
@@ -107,4 +107,53 @@ cases["a schema source that will not answer is still read"] = function () {
     shell.gio.SettingsSchemaSource.get_default = () => null;
     Harness.equal(ShellMetrics.menuConstraints(shell).textScale, 1.25,
                   "an unavailable source does not veto the settings read");
+};
+
+/*
+ * The shape Cinnamon 6.6.9 actually has: Main.layoutManager finds the monitor
+ * but has no getWorkAreaForMonitor; the work area belongs to the active
+ * workspace, through global.workspace_manager.
+ */
+function installedShell(monitorWidth, workAreaWidth) {
+    return {
+        layout: {
+            findMonitorForActor: () => ({ index: 1, width: monitorWidth }),
+            primaryMonitor: { index: 0, width: 640 },
+        },
+        actor: ACTOR,
+        global: {
+            ui_scale: 1,
+            workspace_manager: {
+                get_active_workspace: () => ({
+                    get_work_area_for_monitor: index => {
+                        Harness.equal(index, 1, "the applet's own monitor is measured");
+                        return { x: 0, y: 0, width: workAreaWidth, height: 1000 };
+                    },
+                }),
+            },
+        },
+    };
+}
+
+cases["the installed shell's work area comes from the active workspace"] = function () {
+    /*
+     * The layout-manager method this asked for is GNOME Shell's, so on
+     * Cinnamon the width was always the whole monitor: a vertical panel that
+     * left room for two columns was measured as room for three.
+     */
+    for (let [monitor, area] of [[1920, 1856], [2560, 1280], [1366, 1300]])
+        Harness.equal(ShellMetrics.menuConstraints(installedShell(monitor, area)).availableWidth,
+                      area, "a " + monitor + "px monitor with a " + area + "px work area");
+};
+
+cases["a workspace that will not answer falls back to the monitor width"] = function () {
+    let shell = installedShell(1920, 0);
+    Harness.equal(ShellMetrics.menuConstraints(shell).availableWidth, 1920,
+                  "an empty work area is not a width");
+    shell.global.workspace_manager.get_active_workspace = () => { throw new Error("no workspace"); };
+    Harness.equal(ShellMetrics.menuConstraints(shell).availableWidth, 1920,
+                  "and neither is a workspace manager that throws");
+    delete shell.global.workspace_manager;
+    Harness.equal(ShellMetrics.menuConstraints(shell).availableWidth, 1920,
+                  "or a shell with none");
 };

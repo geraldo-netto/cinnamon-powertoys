@@ -31,15 +31,31 @@ function workAreaWidth(shell) {
         let layout = shell.layout;
         let monitor = layout.findMonitorForActor
             ? layout.findMonitorForActor(shell.actor) : layout.primaryMonitor;
-        let index = monitor?.index;
-        if (typeof index === "number" && layout.getWorkAreaForMonitor) {
-            let area = layout.getWorkAreaForMonitor(index);
-            if (area?.width)
-                return area.width;
-        }
+        let area = _workArea(shell, monitor);
+        if (area?.width)
+            return area.width;
         return monitor?.width || 0;
     } catch (error) {
         return 0;
+    }
+}
+
+/*
+ * Cinnamon keeps the work area on the workspace, not on the layout manager.
+ * This asked Main.layoutManager for getWorkAreaForMonitor, which is GNOME
+ * Shell's and which Cinnamon does not have, so the width was always the whole
+ * monitor: a vertical panel that left room for two columns was measured as
+ * room for three. A workspace that will not answer leaves the monitor width.
+ */
+function _workArea(shell, monitor) {
+    let index = monitor?.index;
+    let workspaces = shell.global?.workspace_manager;
+    if (typeof index !== "number" || !workspaces)
+        return null;
+    try {
+        return workspaces.get_active_workspace().get_work_area_for_monitor(index);
+    } catch (error) {
+        return null;
     }
 }
 

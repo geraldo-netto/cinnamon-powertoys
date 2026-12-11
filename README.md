@@ -531,7 +531,8 @@ the exact compatibility floor behind the two load-critical requirements.
 
   What the menu measures itself with is treated differently, because a wrong
   answer there must not stop the menu opening: `layoutManager`'s
-  `findMonitorForActor` and `getWorkAreaForMonitor`, `global.ui_scale`,
+  `findMonitorForActor`, the active workspace's `get_work_area_for_monitor`
+  through `global.workspace_manager`, `global.ui_scale`,
   `St.ThemeContext.get_for_stage`, and the desktop's `text-scaling-factor`
   key are each read inside a guard, and a desktop that will not answer one of
   them gets the arrangement that always works rather than an exception on the
