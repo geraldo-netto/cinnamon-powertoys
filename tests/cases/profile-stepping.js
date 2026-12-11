@@ -11,6 +11,7 @@
 const Harness = imports.harness;
 
 const Backends = Harness.requireXlet("./lib/backends.js");
+const InputRouting = Harness.requireXlet("./lib/input-routing.js");
 const ProfileSelection = Harness.requireXlet("./lib/profile-selection.js");
 const ProfileStepping = Harness.requireXlet("./lib/profile-stepping.js");
 
@@ -191,4 +192,37 @@ cases["a stepper with no ports at all does not throw"] = function () {
     Harness.equal(stepper.step(1, true, true), false, "so no step is taken");
     Harness.equal(stepper.cycle(), false, "and no cycle either");
     Harness.equal(stepper.context().backend, null, "with no writer to name");
+};
+
+cases["a single current profile is no gesture's to take"] = function () {
+    /*
+     * One profile is shown as a reading, not a choice. The wheel and the
+     * middle click still treated it as steppable and consumed gestures that
+     * could change nothing - a scroll the panel never received.
+     */
+    let it = rig();
+    it.log.reading.profile.list = ["performance"];
+    it.log.reading.profile.active = "performance";
+    Harness.equal(it.stepper.state(), null, "a list of one cannot be stepped");
+
+    let router = new InputRouting.InputRouter({
+        stop: true,
+        propagate: false,
+        scrollDirection: { UP: "up", DOWN: "down" },
+        scrollAction: () => "profile",
+        middleClickAction: () => "profile",
+        profileSteppable: () => !!it.stepper.state(),
+        stepProfile: notches => it.stepper.step(notches, true, true),
+        cycleProfile: () => it.stepper.step(1, false, true),
+    });
+    Harness.equal(router.onScroll(null, {
+        get_scroll_direction: () => "up", get_scroll_delta: () => [0, 0],
+    }), false, "the wheel propagates to the panel");
+    Harness.equal(router.onButtonPress(null, { get_button: () => 2 }), false,
+                  "and so does the middle click");
+    Harness.deepEqual(it.log.writes, [], "with nothing written");
+    router.cancel();
+
+    it.log.reading.profile.list = ["balanced", "performance"];
+    Harness.ok(it.stepper.state(), "a second profile makes it a choice again");
 };

@@ -113,10 +113,14 @@ function menuView(data, options) {
  * from, a snapshot from a writer that no longer owns the setting, a password
  * dialog already up for the platform profile, or a control this applet is not
  * allowed to write.
+ *
+ * A list of one is nothing to choose from either - the menu draws it as a
+ * reading for that reason - and taking it as steppable had the wheel and the
+ * middle click consume gestures that could change nothing.
  */
 function steppableState(data, context) {
     let state = data ? data.profile : null;
-    if (!state?.available || state.list.length === 0)
+    if (!state?.available || state.list.length < 2)
         return null;
     if (!sameOwner(state, context.backend, context.generation))
         return null;
