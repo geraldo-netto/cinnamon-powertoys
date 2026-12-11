@@ -51,17 +51,29 @@ function _hwmonIdentity(base, listDir, readLink) {
     return null;
 }
 
-/* The device behind a class entry, as one canonical path. hwmon and thermal
+/*
+ * The device behind a class entry, as one canonical path. hwmon and thermal
  * expose different class symlinks for the same hardware, so their raw link
  * text cannot be compared directly. No link means no evidence of a duplicate:
- * a display name alone is not an identity. */
+ * a display name alone is not an identity.
+ *
+ * The device link is relative to the directory the class entry really is,
+ * and in /sys every class entry is itself a symlink into /sys/devices. It
+ * used to be resolved against the class path as written, which put
+ * ../../../A from /sys/class/hwmon/hwmon0 somewhere under /sys rather than at
+ * /sys/devices/platform/A - an identity that could collide with an unrelated
+ * device and suppress its thermal reading.
+ */
 function deviceIdentity(base, readLink) {
     let link = readLink || IO.readLink;
     let target = link(base + "/device");
     if (!target)
         return null;
-    let parent = GLib.path_get_dirname(IO.resolve(base + "/device"));
-    return GLib.canonicalize_filename(target, parent);
+    let entry = IO.resolve(base);
+    let entryTarget = link(base);
+    if (entryTarget)
+        entry = GLib.canonicalize_filename(entryTarget, GLib.path_get_dirname(entry));
+    return GLib.canonicalize_filename(target, entry);
 }
 
 /*
@@ -238,12 +250,14 @@ function _metadataPaths(directories) {
     return Array.from(new Set(paths));
 }
 
+/* Each class entry's device link, and the entry's own link into /sys/devices
+ * that the device link is relative to; see deviceIdentity. */
 function _linkPaths(directories) {
     let paths = [];
-    for (let entry of directories[HWMON_DIR] || [])
-        paths.push(HWMON_DIR + "/" + entry + "/device");
-    for (let entry of directories[THERMAL_DIR] || [])
-        paths.push(THERMAL_DIR + "/" + entry + "/device");
+    for (let directory of [HWMON_DIR, THERMAL_DIR]) {
+        for (let entry of directories[directory] || [])
+            paths.push(directory + "/" + entry, directory + "/" + entry + "/device");
+    }
     return paths;
 }
 

@@ -12,6 +12,8 @@
  * limit and an ACPI platform profile.
  */
 
+const GLib = imports.gi.GLib;
+
 const Harness = imports.harness;
 
 const Scan = Harness.requireXlet("./lib/sensor-scan.js");
@@ -266,7 +268,9 @@ cases["a shared thermal zone is retained as its hwmon device fallback"] = functi
 cases["class links compare as canonical device identities"] = function () {
     let realLink = IO.readLink;
     let realResolve = IO.resolve;
-    IO.readLink = () => "../../../devices/platform/coretemp.0";
+    /* A captured tree whose class entry is a directory rather than a link,
+     * which is how the fixtures under tests/fixtures are stored. */
+    IO.readLink = path => /\/device$/.test(path) ? "../../../devices/platform/coretemp.0" : null;
     IO.resolve = path => "/capture" + path;
     try {
         Harness.equal(Scan.deviceIdentity("/sys/class/hwmon/hwmon0"),
@@ -276,6 +280,61 @@ cases["class links compare as canonical device identities"] = function () {
         IO.readLink = realLink;
         IO.resolve = realResolve;
     }
+};
+
+/*
+ * A /sys built the way the kernel builds it: class entries are symlinks into
+ * /sys/devices, and each entry's device link is relative to the directory the
+ * class link points at, not to the class directory.
+ */
+function symlinkedSys(body) {
+    let root = GLib.dir_make_tmp("powertoys-sys-XXXXXX");
+    let shell = script => GLib.spawn_sync(root, ["sh", "-c", script], null,
+                                          GLib.SpawnFlags.SEARCH_PATH, null);
+    shell("mkdir -p sys/class/hwmon sys/class/thermal " +
+          "sys/devices/platform/A/hwmon/hwmon0 sys/devices/platform/B " +
+          "sys/devices/virtual/thermal/thermal_zone0 sys/devices/virtual/thermal/thermal_zone1 && " +
+          "ln -s ../../../A sys/devices/platform/A/hwmon/hwmon0/device && " +
+          "ln -s ../../../platform/A sys/devices/virtual/thermal/thermal_zone0/device && " +
+          "ln -s ../../../platform/B sys/devices/virtual/thermal/thermal_zone1/device && " +
+          "ln -s ../../devices/platform/A/hwmon/hwmon0 sys/class/hwmon/hwmon0 && " +
+          "ln -s ../../devices/virtual/thermal/thermal_zone0 sys/class/thermal/thermal_zone0 && " +
+          "ln -s ../../devices/virtual/thermal/thermal_zone1 sys/class/thermal/thermal_zone1");
+    IO.setRoot(root);
+    try {
+        body(root);
+    } finally {
+        IO.setRoot("");
+        shell("rm -rf '" + root + "'");
+    }
+}
+
+cases["a device link is resolved through the class symlink it sits behind"] = function () {
+    /*
+     * The device link was resolved against the class entry's own lexical
+     * path, so ../../../A from /sys/class/hwmon/hwmon0 came out as /sys/A's
+     * neighbourhood rather than /sys/devices/platform/A - a wrong identity
+     * that could match an unrelated thermal zone and suppress its reading.
+     */
+    symlinkedSys(root => {
+        let read = links => ({
+            hwmon: Scan.deviceIdentity("/sys/class/hwmon/hwmon0", links),
+            shared: Scan.deviceIdentity("/sys/class/thermal/thermal_zone0", links),
+            distinct: Scan.deviceIdentity("/sys/class/thermal/thermal_zone1", links),
+        });
+        let inventory = Harness.settle(done => Scan.loadInventoryAsync(done),
+                                       "the asynchronous sysfs inventory");
+        for (let [how, identities] of [["synchronously", read()],
+                                       ["from the asynchronous inventory",
+                                        read(inventory.readLink)]]) {
+            Harness.equal(identities.hwmon, root + "/sys/devices/platform/A",
+                          "the hwmon chip is the platform device, read " + how);
+            Harness.equal(identities.shared, identities.hwmon,
+                          "a thermal zone on the same device is the same device, read " + how);
+            Harness.equal(identities.distinct, root + "/sys/devices/platform/B",
+                          "and one on another device is that device, read " + how);
+        }
+    });
 };
 
 cases["a thermal zone takes its limit from the critical trip point"] = function () {
