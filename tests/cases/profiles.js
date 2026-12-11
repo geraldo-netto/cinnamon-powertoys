@@ -84,13 +84,21 @@ function bus(daemons) {
         unwatched: [],
         failWrite: null,
         cancellables: [],
+        asked: [],
         proxy: function (backend, onDone) {
+            stub.asked.push(backend.name);
             if (!daemons[backend.name])
                 throw new Error("no owner for " + backend.name);
             onDone(daemons[backend.name], null);
         },
+        /* Like Gio, each registration immediately reports whether its name
+         * is currently owned. */
         watch: function (name, onAppeared, onVanished) {
             watched.push({ name: name, appeared: onAppeared, vanished: onVanished });
+            if (Object.prototype.hasOwnProperty.call(daemons, name))
+                onAppeared();
+            else
+                onVanished();
             return watched.length;
         },
         unwatch: function (id) {
@@ -107,30 +115,6 @@ function bus(daemons) {
         },
     };
     return stub;
-}
-
-/* A production-shaped name watcher: each registration immediately reports
- * whether its name is currently owned. This is the contract Gio documents
- * and the optimization under test; the simpler bus() intentionally retains
- * the integration fallback where watchers only report later edges. */
-function ownerBus(daemons) {
-    let system = bus(daemons);
-    let originalProxy = system.proxy;
-    system.watchReportsInitialState = true;
-    system.asked = [];
-    system.proxy = function (backend, onDone, cancellable) {
-        system.asked.push(backend.name);
-        originalProxy(backend, onDone, cancellable);
-    };
-    system.watch = function (name, onAppeared, onVanished) {
-        system.watched.push({ name: name, appeared: onAppeared, vanished: onVanished });
-        if (Object.prototype.hasOwnProperty.call(daemons, name))
-            onAppeared();
-        else
-            onVanished();
-        return system.watched.length;
-    };
-    return system;
 }
 
 function retryTimers(system) {
@@ -187,8 +171,6 @@ cases["the production profile bus preserves Gio operations"] = function () {
     let token = system.cancellable();
     let answer = null;
 
-    Harness.equal(system.watchReportsInitialState, true,
-                  "the adapter declares Gio's initial owner-state callback");
     Harness.equal(system.watch(HADESS, appeared, vanished), 37, "the watch id is returned");
     Harness.deepEqual(calls.watch, ["system bus", HADESS, "no flags", appeared, vanished],
                       "the name watch keeps its bus, flags and callbacks");
@@ -216,12 +198,12 @@ cases["the daemon is found under either of the two names"] = function () {
 };
 
 cases["only names reported as owned are probed at startup"] = function () {
-    let recentBus = ownerBus({ [UPOWER]: daemon() });
+    let recentBus = bus({ [UPOWER]: daemon() });
     let recent = new Profiles.PowerProfilesClient(null, recentBus);
     Harness.deepEqual(recentBus.asked, [UPOWER], "the absent legacy name costs no proxy call");
     Harness.equal(recent.busName, UPOWER, "the owned backend is selected");
 
-    let noneBus = ownerBus({});
+    let noneBus = bus({});
     let none = new Profiles.PowerProfilesClient(null, noneBus);
     Harness.deepEqual(noneBus.asked, [], "no owner means no blind D-Bus probes");
     Harness.equal(none.available, false, "and the result remains unavailable");
@@ -232,7 +214,7 @@ cases["only names reported as owned are probed at startup"] = function () {
 
 cases["the highest-priority owned profile name wins"] = function () {
     let daemons = { [HADESS]: daemon(), [UPOWER]: daemon({ active: "performance" }) };
-    let system = ownerBus(daemons);
+    let system = bus(daemons);
     let client = new Profiles.PowerProfilesClient(null, system);
 
     Harness.deepEqual(system.asked, [HADESS], "one successful preferred proxy is enough");
@@ -250,7 +232,7 @@ cases["the highest-priority owned profile name wins"] = function () {
 
 cases["owned profile discovery failures retry with capped backoff"] = function () {
     let daemons = { [HADESS]: daemon() };
-    let system = ownerBus(daemons);
+    let system = bus(daemons);
     let timers = retryTimers(system);
     let failures = 7;
     let attempts = 0;
@@ -287,7 +269,7 @@ cases["owned profile discovery failures retry with capped backoff"] = function (
 
 cases["an owned profile proxy with no usable profiles is retried"] = function () {
     let good = daemon();
-    let system = ownerBus({ [HADESS]: good });
+    let system = bus({ [HADESS]: good });
     let timers = retryTimers(system);
     let attempts = 0;
     system.proxy = function (backend, onDone) {
@@ -315,7 +297,7 @@ cases["an owned profile proxy with no usable profiles is retried"] = function ()
 
 cases["profile discovery retry is cancelled on owner changes and teardown"] = function () {
     let daemons = { [HADESS]: daemon() };
-    let system = ownerBus(daemons);
+    let system = bus(daemons);
     let timers = retryTimers(system);
     system.proxy = function (backend, onDone) {
         onDone(null, new Error("proxy timeout"));
@@ -365,7 +347,7 @@ cases["an unwired profile proxy is passed over transactionally"] = function () {
 cases["an owned unwired profile proxy preserves its failure reason"] = function () {
     let broken = daemon();
     broken.connect = () => { throw new Error("property subscription failed"); };
-    let system = ownerBus({ [HADESS]: broken });
+    let system = bus({ [HADESS]: broken });
     let timers = retryTimers(system);
     let lines = [];
     Log.setSink(line => lines.push(line));
@@ -412,12 +394,12 @@ cases["the caller is told once the daemon has answered"] = function () {
 };
 
 cases["a name that answers with an error is passed over"] = function () {
-    /* Asked asynchronously, a name nobody owns reports its failure to the
-     * callback rather than throwing it. Either way the other name is still
-     * worth trying. */
+    /* Asked asynchronously, an owned name whose proxy cannot be built
+     * reports its failure to the callback rather than throwing it. The other
+     * owned name is still worth trying. */
     let stub = daemon();
     let asked = [];
-    let system = bus({ [UPOWER]: stub });
+    let system = bus({ [HADESS]: daemon(), [UPOWER]: stub });
     system.proxy = function (backend, onDone) {
         asked.push(backend.name);
         if (backend.name === UPOWER)
@@ -431,8 +413,43 @@ cases["a name that answers with an error is passed over"] = function () {
     Harness.equal(client.busName, UPOWER, "and connected to the one that answered");
 };
 
+cases["an owned name whose proxy throws is passed over"] = function () {
+    /* A proxy wrapper can also fail before it returns. That owned name is a
+     * diagnostic incident, and the other owned name is still tried. */
+    let stub = daemon();
+    let asked = [];
+    let system = bus({ [HADESS]: daemon(), [UPOWER]: stub });
+    system.proxy = function (backend, onDone) {
+        asked.push(backend.name);
+        if (backend.name === HADESS)
+            throw new Error("proxy construction failed");
+        onDone(stub, null);
+    };
+
+    let client = new Profiles.PowerProfilesClient(null, system);
+    Harness.deepEqual(asked, [HADESS, UPOWER], "asked in order, and kept going past the throw");
+    Harness.equal(client.busName, UPOWER, "and connected to the one that answered");
+};
+
+cases["a proxy that answers and then throws is not searched twice"] = function () {
+    /* The answer already settled this attempt, so the late exception must
+     * not advance the search a second time. */
+    let stub = daemon();
+    let asked = [];
+    let system = bus({ [HADESS]: stub, [UPOWER]: daemon() });
+    system.proxy = function (backend, onDone) {
+        asked.push(backend.name);
+        onDone(stub, null);
+        throw new Error("thrown after answering");
+    };
+
+    let client = new Profiles.PowerProfilesClient(null, system);
+    Harness.deepEqual(asked, [HADESS], "the settled search does not move on");
+    Harness.equal(client.busName, HADESS, "and keeps the backend that answered");
+};
+
 cases["a failed name watch is probed instead of treated as absent"] = function () {
-    let system = ownerBus({ [UPOWER]: daemon() });
+    let system = bus({ [UPOWER]: daemon() });
     let timers = retryTimers(system);
     let watches = 0;
     system.watch = function (name, onAppeared, onVanished) {
@@ -690,7 +707,7 @@ cases["an in-flight profile write is cancelled at teardown"] = function () {
 };
 
 cases["an in-flight proxy search is cancelled at teardown"] = function () {
-    let system = ownerBus({ [HADESS]: daemon() });
+    let system = bus({ [HADESS]: daemon() });
     let finish = null;
     let token = null;
     system.proxy = function (backend, onDone, cancellable) {
@@ -709,7 +726,7 @@ cases["an in-flight proxy search is cancelled at teardown"] = function () {
 
 cases["owner replacement cancels the old profile proxy search"] = function () {
     let daemons = { [HADESS]: daemon() };
-    let system = ownerBus(daemons);
+    let system = bus(daemons);
     let oldFinish = null;
     let oldToken = null;
     system.proxy = function (backend, onDone, cancellable) {
@@ -737,7 +754,7 @@ cases["owner replacement cancels the old profile proxy search"] = function () {
 
 cases["daemon loss cancels and settles profile writes"] = function () {
     let daemons = { [HADESS]: daemon() };
-    let system = ownerBus(daemons);
+    let system = bus(daemons);
     let finish = null;
     system.setProperty = function (name, path, property, value, cancellable, onDone) {
         finish = onDone;
@@ -780,30 +797,31 @@ cases["a daemon appearing is connected to, and one vanishing is let go"] = funct
 };
 
 cases["a name appearance during discovery restarts a failed search"] = function () {
-    let old = daemon();
-    let oldAvailable = false;
-    let newerReply = null;
-    let system = bus({});
+    /* Name watches are edges, not repeated state: one that fires while a
+     * search is in flight must survive that search failing. */
+    let daemons = { [HADESS]: daemon() };
+    let preferredReply = null;
+    let system = bus(daemons);
     system.proxy = function (backend, onDone) {
         if (backend.name === HADESS) {
-            if (oldAvailable)
-                onDone(old, null);
+            if (!preferredReply)
+                preferredReply = onDone;
             else
-                onDone(null, new Error("not owned yet"));
+                onDone(null, new Error("preferred is unusable"));
             return;
         }
-        newerReply = onDone;
+        onDone(daemons[backend.name], null);
     };
 
     let client = new Profiles.PowerProfilesClient(null, system);
-    Harness.ok(newerReply, "the alternate backend attempt is in flight");
+    Harness.ok(preferredReply, "the preferred backend attempt is in flight");
 
-    oldAvailable = true;
-    system.watched.find(entry => entry.name === HADESS).appeared();
+    daemons[UPOWER] = daemon();
+    system.watched.find(entry => entry.name === UPOWER).appeared();
     Harness.equal(client.available, false, "the active search is allowed to settle first");
 
-    newerReply(null, new Error("alternate is absent"));
-    Harness.equal(client.busName, HADESS, "the remembered wake-up reruns preferred-first search");
+    preferredReply(null, new Error("preferred is unusable"));
+    Harness.equal(client.busName, UPOWER, "the remembered wake-up reruns the search");
     Harness.equal(client.available, true, "the daemon that appeared is adopted");
 };
 
@@ -825,7 +843,7 @@ cases["a proxy without a property handler disconnects cleanly"] = function () {
     stub.disconnected = [];
     stub.disconnect = id => stub.disconnected.push(id);
     let daemons = { [HADESS]: stub };
-    let system = ownerBus(daemons);
+    let system = bus(daemons);
     let timers = retryTimers(system);
     let client = new Profiles.PowerProfilesClient(null, system);
 

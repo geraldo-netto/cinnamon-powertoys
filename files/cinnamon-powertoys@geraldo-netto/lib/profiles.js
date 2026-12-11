@@ -163,10 +163,6 @@ function _profileNames(proxy) {
 function systemBus(gio) {
     gio = gio || Gio;
     return {
-        /* Gio invokes exactly one of appeared/vanished with the current state
-         * after each watch is installed. This lets the client avoid probing
-         * names the bus has already said nobody owns. */
-        watchReportsInitialState: true,
         /*
          * Asynchronous, like every other proxy this applet builds.
          *
@@ -241,7 +237,6 @@ const ProfileBackendConnection = class ProfileBackendConnection {
         this.destroyed = false;
         this._propSignalId = 0;
         this._ownerWatches = [];
-        this._ownerAware = this._bus.watchReportsInitialState === true;
         this._ownerStates = BACKENDS.map(() => null);
         /* A search for the daemon is under way; see _connect. */
         this._connecting = false;
@@ -251,8 +246,7 @@ const ProfileBackendConnection = class ProfileBackendConnection {
             timers: this._bus,
             initialMs: Backoff.BUS_INITIAL_MS,
             maxMs: Backoff.BUS_MAX_MS,
-            allow: () => !this.destroyed && this._ownerAware &&
-                this._ownedBackends().length > 0,
+            allow: () => !this.destroyed && this._ownedBackends().length > 0,
             run: () => this._connect(),
         });
         this.failures = new Log.FailureLog();
@@ -274,14 +268,13 @@ const ProfileBackendConnection = class ProfileBackendConnection {
                 appeared: () => this._ownerChanged(index, true),
                 vanished: () => this._ownerChanged(index, false),
                 onInstalled: reported => {
-                    if (this._ownerAware && !reported)
+                    if (!reported)
                         this._ownerStates[index] = null;
                 },
                 onFailed: () => {
                     /* Unknown ownership stays probeable while this missing
                      * edge is being restored. */
-                    if (this._ownerAware)
-                        this._ownerStates[index] = OWNER_WATCH_FAILED;
+                    this._ownerStates[index] = OWNER_WATCH_FAILED;
                 },
                 failures: this.failures,
                 failureKey: "owner-watch:" + backend.name,
@@ -294,16 +287,15 @@ const ProfileBackendConnection = class ProfileBackendConnection {
 
         /* Install every viable edge listener before taking the initial state,
          * so a daemon cannot change in the gap between discovery and watches.
-         * A production watch supplies that state itself; injected buses which
-         * do not promise it retain the legacy probing fallback. */
+         * Gio invokes exactly one of appeared/vanished with the current state
+         * after each watch is installed, so no name nobody owns is probed. */
         this._connect();
     }
 
     _ownerChanged(index, present) {
         if (this.destroyed)
             return;
-        if (this._ownerAware)
-            this._ownerStates[index] = present;
+        this._ownerStates[index] = present;
         this._cancelRetry();
 
         let backend = BACKENDS[index];
@@ -314,7 +306,7 @@ const ProfileBackendConnection = class ProfileBackendConnection {
             this._onChanged();
         }
 
-        if (this._ownerAware && this._ownerStates.every(state => state !== null)) {
+        if (this._ownerStates.every(state => state !== null)) {
             let wanted = this._ownedBackends()[0] || null;
             /* A newly available higher-priority name replaces the fallback;
              * an in-flight search for a name no longer selected is obsolete. */
@@ -330,8 +322,6 @@ const ProfileBackendConnection = class ProfileBackendConnection {
     }
 
     _ownedBackends() {
-        if (!this._ownerAware)
-            return BACKENDS;
         let result = [];
         for (let index = 0; index < BACKENDS.length; index++) {
             if (this._ownerStates[index] === true ||
@@ -354,7 +344,7 @@ const ProfileBackendConnection = class ProfileBackendConnection {
     _connect() {
         if (this.destroyed || this.proxy)
             return;
-        if (this._ownerAware && this._ownerStates.includes(null))
+        if (this._ownerStates.includes(null))
             return;
         if (this._connecting) {
             /* Name watches are edges, not a state that will be repeated. If
@@ -380,8 +370,6 @@ const ProfileBackendConnection = class ProfileBackendConnection {
     }
 
     _backendIsOwned(backend) {
-        if (!this._ownerAware)
-            return false;
         let index = BACKENDS.indexOf(backend);
         return index >= 0 && this._ownerStates[index] === true;
     }
