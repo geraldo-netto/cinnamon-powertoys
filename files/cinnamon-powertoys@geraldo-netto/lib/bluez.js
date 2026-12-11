@@ -350,10 +350,11 @@ const BluezBatteries = class BluezBatteries {
 
     _adoptSnapshot(objects, error) {
         let valid = objects && typeof objects === "object" && !Array.isArray(objects);
+        let availabilityChanged = this.available !== !!valid;
         this.available = !!valid;
         this._objects = valid ? objects : {};
         this._cacheReady = !!valid;
-        this._settle(valid ? parseObjects(this._objects) : []);
+        this._settle(valid ? parseObjects(this._objects) : [], availabilityChanged);
         if (valid) {
             this._failures.recover("snapshot");
             this._cancelRetry();
@@ -390,9 +391,15 @@ const BluezBatteries = class BluezBatteries {
      * to a whole refresh interval, on a list whose entire job is to say what is
      * connected now. Clearing a list that had something in it is exactly the
      * kind of change the callback exists for.
+     *
+     * So is availability, which a caller that has just changed it passes in.
+     * An empty list followed by a failed read is the same empty list, and
+     * comparing rows alone left the menu saying nothing with a battery was
+     * connected over a BlueZ that could no longer say either way.
      */
-    _settle(devices) {
-        let changed = devices.length !== this.devices.length ||
+    _settle(devices, availabilityChanged) {
+        let changed = availabilityChanged === true ||
+                      devices.length !== this.devices.length ||
                       devices.some((device, i) => !_sameRow(device, this.devices[i]));
         this.devices = devices;
         if (changed)
@@ -447,7 +454,6 @@ const BluezBatteries = class BluezBatteries {
          * unowned BlueZ name contains no devices. That is different from a
          * failed object-tree snapshot, whose contents remain unknown. */
         let availabilityChanged = this.available !== true;
-        let devicesChanged = this.devices.length > 0;
         this.available = true;
         this._objects = {};
         this._cacheReady = false;
@@ -455,9 +461,7 @@ const BluezBatteries = class BluezBatteries {
             this._timers.source_remove(this._refreshTimerId);
             this._refreshTimerId = 0;
         }
-        this._settle([]);
-        if (availabilityChanged && !devicesChanged)
-            this._onChanged();
+        this._settle([], availabilityChanged);
     }
 
     _subscribe(iface, member, arg0, onSignal) {

@@ -13,6 +13,7 @@ const Fuzz = imports.fuzz;
 const Harness = imports.harness;
 
 const Bluez = Harness.requireXlet("./lib/bluez.js");
+const Device = Harness.requireXlet("./lib/device.js");
 const Backoff = Harness.requireXlet("./lib/backoff.js");
 const Log = Harness.requireXlet("./lib/log.js");
 const UPowerGlib = imports.gi.UPowerGlib;
@@ -731,6 +732,44 @@ cases["a daemon that was never there is not a change"] = function () {
     control._refresh();
     control._refresh();
     Harness.equal(changes, 0, "nothing changed, so nothing was said");
+    control.destroy();
+};
+
+cases["availability changing under an empty list is a change"] = function () {
+    /*
+     * With no devices the list is the same before and after, so a read that
+     * failed after an empty success - or recovered after a failure - changed
+     * what the menu may claim without anybody being told: "nothing with a
+     * battery is connected" stayed up over a BlueZ that could no longer say.
+     */
+    let changes = 0;
+    let answer = tree();
+    let control = new Bluez.BluezBatteries(() => changes++,
+        (path, iface, method, onDone) => answer === null
+            ? onDone(null, new Error("GetManagedObjects timed out"))
+            : onDone(answer));
+    let empty = () => Device.emptyStatus({
+        lines: [], devices: [], upowerAvailable: true,
+        bluezAvailable: control.available, chargeLimitAvailable: false,
+    });
+    Harness.equal(control.available, true, "an empty successful snapshot");
+    Harness.equal(changes, 1, "is news the first time");
+    Harness.equal(empty(), "Nothing with a battery is connected", "the menu claims absence");
+
+    answer = null;
+    control._refresh();
+    Harness.equal(control.available, false, "a failed read");
+    Harness.equal(changes, 2, "is a change although the list stayed empty");
+    Harness.equal(empty(), "Device status is unavailable", "and the menu stops claiming absence");
+
+    control._refresh();
+    Harness.equal(changes, 2, "failing again changes nothing");
+
+    answer = tree();
+    control._refresh();
+    Harness.equal(control.available, true, "the recovery");
+    Harness.equal(changes, 3, "is a change too");
+    Harness.equal(empty(), "Nothing with a battery is connected", "and the claim comes back");
     control.destroy();
 };
 
