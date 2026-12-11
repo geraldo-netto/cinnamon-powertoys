@@ -83,7 +83,17 @@ atomic_present() {
 # slot prefix - reserve the staging name beside the live file, so publication
 # is a rename within one directory and never a copy across filesystems. The
 # caller writes the content; nothing is visible under the public name yet.
+#
+# Only a file, a link or nothing may stand at the public path. A directory
+# there - or a link to one - is not a destination: `mv` would publish the
+# staged file inside it and report success, and the backup would copy the
+# whole tree. Refused here, before anything is staged or moved.
 atomic_stage() {
+    _atomic_destination=$(_atomic_get "$1" destination)
+    if [ -d "$_atomic_destination" ]; then
+        echo "the $(_atomic_get "$1" label) destination is a directory, not a file: $_atomic_destination" >&2
+        return 1
+    fi
     _atomic_staging=$(mktemp "$(_atomic_get "$1" directory)/$2.XXXXXX")
     _atomic_set "$1" staging "$_atomic_staging"
 }

@@ -802,3 +802,72 @@ cases["a failed coverage run keeps what its output directory held"] = function (
                       "an earlier run's measured copies are this target's to clear");
     });
 };
+
+/* A directory standing where a file is to be published is not a destination:
+ * `mv` would move the staged file inside it and report success. */
+function directoryDestination(tool, args, occupied) {
+    return withScratch("powertoys-directory-destination", directory => {
+        GLib.mkdir_with_parents(directory + "/source", 0o755);
+        GLib.file_set_contents(directory + "/source/helper", "new helper\n");
+        GLib.file_set_contents(directory + "/source/action.policy", "new policy\n");
+        GLib.file_set_contents(directory + "/source/rule", "GROUP=@GROUP@\n");
+        let live = directory + "/live";
+        GLib.mkdir_with_parents(live, 0o755);
+        GLib.file_set_contents(live + "/helper", "old helper\n");
+        GLib.file_set_contents(live + "/action.policy", "old policy\n");
+        GLib.file_set_contents(live + "/rule", "old rule\n");
+        GLib.unlink(live + "/" + occupied);
+        GLib.mkdir_with_parents(live + "/" + occupied, 0o755);
+        GLib.file_set_contents(live + "/" + occupied + "/kept", "kept\n");
+        let outcome = Harness.settle(done => Privileged._spawn(
+            ["env", "DESTDIR=" + directory + "/stage", "sh",
+             Harness.testsDir() + "/../tools/" + tool].concat(
+                args.map(arg => arg.replace(/^@/, directory + "/"))),
+            (status, stderr) => done({ status: status, stderr: stderr })),
+        tool + " over a directory");
+        let listing = Harness.settle(done => Privileged._spawn(
+            ["sh", "-c", 'cd "$1" && find . | sort', "listing", live],
+            (status, stderr, stdout) => done(stdout || "")), "the live listing");
+        outcome.listing = listing.trim().split("\n");
+        let files = {};
+        for (let entry of outcome.listing) {
+            let name = entry.slice(2);
+            if (GLib.file_test(live + "/" + name, GLib.FileTest.IS_REGULAR))
+                files[name] = Harness.readFile(live + "/" + name);
+        }
+        outcome.read = name => files[name];
+        return outcome;
+    });
+}
+
+cases["a directory at either policy destination fails before publication"] = function () {
+    for (let occupied of ["helper", "action.policy"]) {
+        let outcome = directoryDestination("install-policy.sh",
+            ["install", "@source/helper", "@live/helper",
+             "@source/action.policy", "@live/action.policy", "@lock"], occupied);
+        Harness.ok(outcome.status !== 0, "a directory at " + occupied + " is refused");
+        Harness.ok(outcome.stderr.indexOf("not a file") >= 0,
+                   "and the refusal says why: " + outcome.stderr);
+        Harness.equal(outcome.read(occupied + "/kept"), "kept\n",
+                      "the directory's contents are untouched");
+        let other = occupied === "helper" ? "action.policy" : "helper";
+        Harness.equal(outcome.read(other), "old " + (other === "helper" ? "helper" : "policy") +
+                      "\n", "the other member of the pair is the previous one");
+        Harness.deepEqual(outcome.listing,
+                          [".", "./action.policy", "./helper", "./" + occupied + "/kept",
+                           "./rule"].sort(),
+                          "nothing was staged into or left beside the destinations");
+    }
+};
+
+cases["a directory at the RAPL rule destination fails before publication"] = function () {
+    let outcome = directoryDestination("rapl-access.sh",
+        ["install", "@source/rule", "@live/rule", "adm", "@lock"], "rule");
+    Harness.ok(outcome.status !== 0, "a directory at the rule is refused");
+    Harness.ok(outcome.stderr.indexOf("not a file") >= 0,
+               "and the refusal says why: " + outcome.stderr);
+    Harness.equal(outcome.read("rule/kept"), "kept\n", "the directory's contents are untouched");
+    Harness.deepEqual(outcome.listing,
+                      [".", "./action.policy", "./helper", "./rule", "./rule/kept"],
+                      "nothing was staged into or left beside the destination");
+};
