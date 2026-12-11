@@ -57,13 +57,17 @@ const MAX_DISPLAYS = 10;
 const MISSING_CONFIRMATIONS = 2;
 const FAILURE_GRACE = 3;
 
-/* A timeout belongs to one operation on one ddcutil display number. The value
- * of a write is deliberately absent: dragging a slider can ask for every
- * integer, while the failure is still the same monitor not answering. */
+/* A timeout belongs to one operation on one addressed monitor - its I2C bus,
+ * or the ddcutil display number of one that has none. The value of a write is
+ * deliberately absent: dragging a slider can ask for every integer, while the
+ * failure is still the same monitor not answering. */
 function _commandFailureKey(argv) {
-    let displayAt = argv.indexOf("--display");
-    let display = displayAt >= 0 && displayAt + 1 < argv.length
-        ? argv[displayAt + 1] : "all";
+    let display = "all";
+    for (let option of ["--bus", "--display"]) {
+        let at = argv.indexOf(option);
+        if (at >= 0 && at + 1 < argv.length)
+            display = option.slice(2) + " " + argv[at + 1];
+    }
     let operation = ["detect", "getvcp", "setvcp"].find(name => argv.includes(name));
     if (!operation)
         operation = argv.length > 0 ? argv[0] : "command";
@@ -212,6 +216,24 @@ const DdcMonitor = class DdcMonitor {
     }
 
     /*
+     * How a command names this monitor to ddcutil: by its I2C bus wherever it
+     * has one.
+     *
+     * The display number is a position in ddcutil's list of the moment, and
+     * that list moves the instant something earlier is unplugged - while the
+     * rows on screen wait for the new topology to be confirmed. Addressed by
+     * number, the row of a monitor that had gone reached whichever monitor had
+     * moved up into its place, read that monitor's value and wrote to it. The
+     * bus is the socket, so a command reaches this monitor or nothing. A
+     * monitor without one keeps the number; how those are told apart is
+     * PT-444's decision.
+     */
+    _address() {
+        let match = /^\/dev\/i2c-(\d+)$/.exec(this._display.bus || "");
+        return match ? ["--bus", match[1]] : ["--display", this.number];
+    }
+
+    /*
      * One conversation with this monitor at a time, whichever kind.
      *
      * Reading is skipped while a write is in flight, because the value being
@@ -234,8 +256,8 @@ const DdcMonitor = class DdcMonitor {
             return;
         }
         this._busy = true;
-        this._run(["ddcutil", "--brief", "--display", this.number,
-                   "getvcp", BRIGHTNESS_FEATURE], (output, status) => {
+        this._run(["ddcutil", "--brief"].concat(this._address(),
+                   ["getvcp", BRIGHTNESS_FEATURE]), (output, status) => {
             this._busy = false;
             if (this.destroyed) {
                 done();
@@ -321,8 +343,8 @@ const DdcMonitor = class DdcMonitor {
          * fallback, while every monitor offered by the group has a maximum. */
         let raw = this.maximum === null
             ? wanted : Math.round(wanted / 100 * this.maximum);
-        this._run(["ddcutil", "--display", this.number,
-                   "setvcp", BRIGHTNESS_FEATURE, String(raw)], (output, status) => {
+        this._run(["ddcutil"].concat(this._address(),
+                   ["setvcp", BRIGHTNESS_FEATURE, String(raw)]), (output, status) => {
             this._busy = false;
             if (this.destroyed) {
                 done();

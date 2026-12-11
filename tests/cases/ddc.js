@@ -173,6 +173,10 @@ cases["timeout suppression is bounded to one DDC owner"] = function () {
         Ddc._commandFailureKey(["ddcutil", "--display", "7", "getvcp", "10"]) !==
         Ddc._commandFailureKey(["ddcutil", "--display", "7", "setvcp", "10", "90"]),
         "reads and writes retain independent recovery");
+    Harness.ok(
+        Ddc._commandFailureKey(["ddcutil", "--bus", "7", "setvcp", "10", "90"]) !==
+        Ddc._commandFailureKey(["ddcutil", "--display", "7", "setvcp", "10", "90"]),
+        "a bus and a display number of the same digits are different monitors");
 
     logging(function () {
         let first = new Ddc.DdcBacklight(null, () => {});
@@ -481,8 +485,8 @@ cases["each monitor is asked for its own value"] = function () {
     let each = started(DETECT_TWO, 0);
     Harness.deepEqual(each.run.calls,
                       ["ddcutil --brief detect",
-                       "ddcutil --brief --display 1 getvcp 10",
-                       "ddcutil --brief --display 2 getvcp 10"],
+                       "ddcutil --brief --bus 4 getvcp 10",
+                       "ddcutil --brief --bus 5 getvcp 10"],
                       "the detect, then one read per display");
 };
 
@@ -607,6 +611,79 @@ cases["unplugging one renumbers the other rather than renaming it"] = function (
     Harness.equal(control.monitors[0], second, "and it is the one that was there");
     Harness.equal(control.monitors[0].number, "1",
                   "ddcutil numbers by position, so the number it is asked for moved");
+};
+
+/*
+ * A machine of monitors that answer as themselves. ddcutil resolves --display
+ * against its own current list and --bus against the socket, so the physical
+ * monitor a command reaches is worked out the way ddcutil would; a command to
+ * nothing fails, and a read answers with that monitor's own value.
+ */
+function machine(detect, values) {
+    let world = { detect: detect, reached: [] };
+    world.run = runner(function (argv) {
+        let displays = DdcParse.parseDisplays(world.detect);
+        if (argv.indexOf("detect") >= 0)
+            return [world.detect, 0];
+        let found = null;
+        let at = argv.indexOf("--display");
+        if (at >= 0)
+            found = displays.find(display => display.number === argv[at + 1]);
+        at = argv.indexOf("--bus");
+        if (at >= 0)
+            found = displays.find(display => display.bus === "/dev/i2c-" + argv[at + 1]);
+        if (!found)
+            return ["", 1];
+        let name = found.model;
+        world.reached.push(name + " " + (argv.indexOf("setvcp") >= 0 ? "write" : "read"));
+        return [argv.indexOf("getvcp") >= 0 ? "VCP 10 C " + values[name] + " 100\n" : "", 0];
+    });
+    return world;
+}
+
+cases["a renumbered display is not reached through its old row"] = function () {
+    /*
+     * Unplugging the Dell makes the LG display 1. The first partial detect
+     * is held for confirmation, so both old rows are still on screen - and
+     * the Dell's row, still holding number 1, used to read the LG's value and
+     * write to the LG. Each row reaches its own monitor or nothing.
+     */
+    let world = machine(DETECT_TWO, { "DELL U2415": 30, "LG HDR 4K": 70 });
+    let control = new Ddc.DdcBacklight(null, world.run);
+    control.start();
+    let [dell, lg] = control.monitors;
+    Harness.deepEqual([dell.percentage, lg.percentage], [30, 70], "each row has its own value");
+
+    world.detect = DETECT_SECOND_ONLY;
+    control.redetect();
+    Harness.equal(control.monitors.length, 2, "the partial topology is still unconfirmed");
+    world.reached = [];
+
+    dell.setPercentage(10);
+    dell.refresh();
+    Harness.deepEqual(world.reached, [], "the Dell's row reached no other monitor");
+    Harness.equal(dell.percentage, 30, "nor took the LG's value");
+    lg.setPercentage(90);
+    lg.refresh();
+    Harness.deepEqual(world.reached, ["LG HDR 4K write", "LG HDR 4K read"],
+                      "the LG's own row reached the LG");
+    Harness.equal(lg.percentage, 70, "and read the LG's value");
+
+    control.redetect();
+    Harness.deepEqual(control.monitors, [lg], "confirmation keeps the LG's row");
+    world.reached = [];
+    lg.setPercentage(50);
+    Harness.deepEqual(world.reached, ["LG HDR 4K write"], "which still reaches the LG");
+};
+
+cases["a monitor with no bus to name is still addressed by its number"] = function () {
+    let run = held();
+    let monitor = new Ddc.DdcMonitor({ number: "2", bus: null, name: "USB display" }, run);
+    monitor.refresh();
+    Harness.equal(run.answer("VCP 10 C 40 100\n", 0), "ddcutil --brief --display 2 getvcp 10",
+                  "the read names the display number");
+    monitor.setPercentage(60);
+    Harness.equal(run.answer("", 0), "ddcutil --display 2 setvcp 10 60", "and so does the write");
 };
 
 cases["an empty topology needs confirmation"] = function () {
@@ -810,7 +887,7 @@ cases["a user write during detection runs before probe reads"] = function () {
 
     run.answer(DETECT_TWO, 0);
     Harness.equal(run.waiting.length, 1, "only one command follows the probe");
-    Harness.equal(run.waiting[0].argv, "ddcutil --display 1 setvcp 10 70",
+    Harness.equal(run.waiting[0].argv, "ddcutil --bus 4 setvcp 10 70",
                   "the explicit write is ahead of automatic reads");
     run.answer("", 0);
     Harness.ok(run.waiting[0].argv.indexOf("getvcp") >= 0,
@@ -906,7 +983,7 @@ cases["a monitor's slider moves that monitor and no other"] = function () {
     let each = started(DETECT_TWO, 0);
     each.run.calls.length = 0;
     each.control.monitors[1].setPercentage(70);
-    Harness.deepEqual(each.run.calls, ["ddcutil --display 2 setvcp 10 70"],
+    Harness.deepEqual(each.run.calls, ["ddcutil --bus 5 setvcp 10 70"],
                       "only the one that was dragged");
     Harness.equal(each.control.monitors[1].percentage, 70, "which follows the value");
     Harness.equal(each.control.monitors[0].percentage, 40, "and the other one does not");
@@ -916,7 +993,7 @@ cases["a percentage is written on the monitor's raw scale"] = function () {
     let each = started(DETECT_TWO, 0, "VCP 10 C 32 64\n");
     each.run.calls.length = 0;
     each.control.monitors[0].setPercentage(75);
-    Harness.deepEqual(each.run.calls, ["ddcutil --display 1 setvcp 10 48"],
+    Harness.deepEqual(each.run.calls, ["ddcutil --bus 4 setvcp 10 48"],
                       "75 percent of a 64-step monitor");
     Harness.equal(each.control.monitors[0].percentage, 75,
                   "the public value remains a percentage");
@@ -927,8 +1004,8 @@ cases["the panel wheel, which has no monitor in mind, moves all of them"] = func
     each.run.calls.length = 0;
     each.control.setPercentage(70);
     Harness.deepEqual(each.run.calls,
-                      ["ddcutil --display 1 setvcp 10 70",
-                       "ddcutil --display 2 setvcp 10 70"], "both");
+                      ["ddcutil --bus 4 setvcp 10 70",
+                       "ddcutil --bus 5 setvcp 10 70"], "both");
     Harness.equal(each.control.percentage, 70, "and the value it reports follows");
 };
 
@@ -939,12 +1016,12 @@ cases["the wheel passes over a monitor that has never answered"] = function () {
      * declined to talk. The menu has always drawn this line: a monitor that
      * has never answered gets no slider, and there is nothing to drag.
      */
-    let answering = "1";
+    let answering = "4";
     let run = runner(function (argv) {
         if (argv.indexOf("detect") >= 0)
             return [DETECT_TWO, 0];
         if (argv.indexOf("getvcp") >= 0)
-            return argv[argv.indexOf("--display") + 1] === answering
+            return argv[argv.indexOf("--bus") + 1] === answering
                 ? ["VCP 10 C 40 100\n", 0] : ["VCP 10 ERR\n", 0];
         return ["", 0];
     });
@@ -955,12 +1032,12 @@ cases["the wheel passes over a monitor that has never answered"] = function () {
 
     run.calls.length = 0;
     control.stepBy(2);
-    Harness.deepEqual(run.calls, ["ddcutil --display 1 setvcp 10 50"],
+    Harness.deepEqual(run.calls, ["ddcutil --bus 4 setvcp 10 50"],
                       "only the one that has something to step from");
 
     run.calls.length = 0;
     control.setPercentage(30);
-    Harness.deepEqual(run.calls, ["ddcutil --display 1 setvcp 10 30"],
+    Harness.deepEqual(run.calls, ["ddcutil --bus 4 setvcp 10 30"],
                       "and an absolute value is no different: it is still a write");
 };
 
@@ -980,9 +1057,9 @@ cases["a value outside the scale is brought back into it"] = function () {
     each.run.calls.length = 0;
     each.control.setPercentage(140);
     each.control.setPercentage(-20);
-    Harness.deepEqual(each.run.calls.filter(c => c.indexOf("--display 1") >= 0),
-                      ["ddcutil --display 1 setvcp 10 100",
-                       "ddcutil --display 1 setvcp 10 0"], "clamped both ways");
+    Harness.deepEqual(each.run.calls.filter(c => c.indexOf("--bus 4") >= 0),
+                      ["ddcutil --bus 4 setvcp 10 100",
+                       "ddcutil --bus 4 setvcp 10 0"], "clamped both ways");
 };
 
 /*
@@ -1066,9 +1143,9 @@ cases["a step moves by one notch from wherever it is"] = function () {
     let each = started(DETECT_TWO, 0);
     each.run.calls.length = 0;
     each.control.monitors[0].step(true);
-    Harness.equal(each.run.calls[0], "ddcutil --display 1 setvcp 10 45", "up from 40");
+    Harness.equal(each.run.calls[0], "ddcutil --bus 4 setvcp 10 45", "up from 40");
     each.control.monitors[0].step(false);
-    Harness.equal(each.run.calls[1], "ddcutil --display 1 setvcp 10 40", "and back down");
+    Harness.equal(each.run.calls[1], "ddcutil --bus 4 setvcp 10 40", "and back down");
 };
 
 cases["stopping lets the monitors go without spawning anything"] = function () {
@@ -1210,12 +1287,12 @@ cases["a write asked for during a read waits for the bus rather than being lost"
     monitor.refresh();
     monitor.setPercentage(70);
     Harness.deepEqual(waiting.map(call => call.argv),
-                      ["ddcutil --brief --display 1 getvcp 10"],
+                      ["ddcutil --brief --bus 4 getvcp 10"],
                       "the write did not go out on top of the read");
 
     waiting.shift().onDone("VCP 10 C 40 100\n", 0);
     Harness.deepEqual(waiting.map(call => call.argv),
-                      ["ddcutil --display 1 setvcp 10 70"],
+                      ["ddcutil --bus 4 setvcp 10 70"],
                       "and went out once the read was done with the bus");
 };
 
@@ -1244,7 +1321,7 @@ cases["the value a drag ends on is written, not dropped"] = function () {
 
     waiting.shift().onDone("", 0);
     Harness.deepEqual(waiting.map(call => call.argv),
-                      ["ddcutil --display 1 setvcp 10 90"],
+                      ["ddcutil --bus 4 setvcp 10 90"],
                       "one trailing write, for where the drag ended and nowhere it passed through");
 
     waiting.shift().onDone("", 0);
@@ -1356,8 +1433,8 @@ cases["a gathered flick is one write, not one per notch"] = function () {
 
     each.control.stepBy(4);
     Harness.deepEqual(each.run.calls,
-                      ["ddcutil --display 1 setvcp 10 60",
-                       "ddcutil --display 2 setvcp 10 60"],
+                      ["ddcutil --bus 4 setvcp 10 60",
+                       "ddcutil --bus 5 setvcp 10 60"],
                       "four notches up from 40, in one write per monitor");
 };
 
@@ -1372,7 +1449,7 @@ cases["a flick moves each monitor from its own value, not to one value"] = funct
         if (argv.indexOf("detect") >= 0)
             return [DETECT_TWO, 0];
         if (argv.indexOf("getvcp") >= 0)
-            return [argv[argv.indexOf("--display") + 1] === "1"
+            return [argv[argv.indexOf("--bus") + 1] === "4"
                 ? "VCP 10 C 80 100\n" : "VCP 10 C 20 100\n", 0];
         return ["", 0];
     });
@@ -1384,8 +1461,8 @@ cases["a flick moves each monitor from its own value, not to one value"] = funct
     run.calls.length = 0;
     control.stepBy(2);
     Harness.deepEqual(run.calls,
-                      ["ddcutil --display 1 setvcp 10 90",
-                       "ddcutil --display 2 setvcp 10 30"],
+                      ["ddcutil --bus 4 setvcp 10 90",
+                       "ddcutil --bus 5 setvcp 10 30"],
                       "each ten points up from where it was, and still sixty apart");
 };
 
@@ -1393,14 +1470,14 @@ cases["a gathered flick down is the same the other way"] = function () {
     let each = started(DETECT_TWO, 0);
     each.run.calls.length = 0;
     each.control.stepBy(-3);
-    Harness.equal(each.run.calls[0], "ddcutil --display 1 setvcp 10 25", "three notches down");
+    Harness.equal(each.run.calls[0], "ddcutil --bus 4 setvcp 10 25", "three notches down");
 };
 
 cases["one notch is still one notch"] = function () {
     let each = started(DETECT_TWO, 0);
     each.run.calls.length = 0;
     each.control.monitors[0].step(true);
-    Harness.equal(each.run.calls[0], "ddcutil --display 1 setvcp 10 45",
+    Harness.equal(each.run.calls[0], "ddcutil --bus 4 setvcp 10 45",
                   "which is what the slider's own wheel sends");
 };
 
@@ -1412,15 +1489,15 @@ cases["the group's own wheel moves every monitor, both ways"] = function () {
 
     each.control.step(true);
     Harness.deepEqual(each.run.calls,
-                      ["ddcutil --display 1 setvcp 10 45",
-                       "ddcutil --display 2 setvcp 10 45"],
+                      ["ddcutil --bus 4 setvcp 10 45",
+                       "ddcutil --bus 5 setvcp 10 45"],
                       "one notch up, on both");
 
     each.run.calls.length = 0;
     each.control.step(false);
     Harness.deepEqual(each.run.calls,
-                      ["ddcutil --display 1 setvcp 10 40",
-                       "ddcutil --display 2 setvcp 10 40"],
+                      ["ddcutil --bus 4 setvcp 10 40",
+                       "ddcutil --bus 5 setvcp 10 40"],
                       "and one notch back down");
 };
 
