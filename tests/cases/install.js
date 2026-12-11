@@ -146,17 +146,46 @@ function scratch(options, body) {
                 GLib.chmod(bin + "/gdbus", 0o700);
                 options.themeState = themeState;
             }
-            /* A stock session: org.Cinnamon.Eval is refused because the
-             * development-tools key is off, and answers so with a complete
-             * (false, '') reply. Everything Eval-free still works. */
+            /* A session that refuses org.Cinnamon.Eval, answering with a
+             * complete (false, '') reply. Everything Eval-free still works:
+             * membership, and the XletAddedComplete report a watcher sees
+             * after each reload - `loadReports[n]` for the n-th reload, true
+             * unless a case says otherwise, `reportDelay` seconds after it. */
             if (options.evalRefused) {
                 let state = directory + "/reload-count";
+                let reports = options.loadReports || [];
                 GLib.file_set_contents(state, "0\n");
                 GLib.file_set_contents(bin + "/gdbus",
                     "#!/bin/sh\n" +
                     "case \"$*\" in\n" +
+                    "  monitor*)\n" +
+                    (options.watchUnavailable ? "    exit 1;;\n" :
+                        "    echo 'Monitoring signals on object /org/Cinnamon owned by org.Cinnamon'\n" +
+                        "    echo 'The name org.Cinnamon is owned by :1.7'\n" +
+                        "    seen=$(cat '" + state + "')\n" +
+                        "    while :; do\n" +
+                        "      count=$(cat '" + state + "')\n" +
+                        "      if [ \"$count\" != \"$seen\" ]; then\n" +
+                        "        seen=$count\n" +
+                        "        case \"$count\" in\n" +
+                        reports.map((report, index) =>
+                            "          " + (index + 1) + ") result=" + report + ";;\n").join("") +
+                        "          *) result=true;;\n" +
+                        "        esac\n" +
+                        "        sleep " + (options.reportDelay || 0) + "\n" +
+                        "        echo \"/org/Cinnamon: org.Cinnamon.XletAddedComplete ($result, '" +
+                            UUID + "')\"\n" +
+                        "        touch '" + state + ".reported'\n" +
+                        "      fi\n" +
+                        "      sleep 0.02\n" +
+                        "    done;;\n") +
                     "  *GetRunningXletUUIDs*)\n" +
-                    (options.reloadLosesApplet
+                    (options.absentUntilReported
+                        ? "    count=$(cat '" + state + "')\n" +
+                          "    if [ \"$count\" = 0 ] || [ -f '" + state + ".reported' ]; then\n" +
+                          "      echo \"(['" + UUID + "'],)\"; else echo '(@as [],)'; fi;;\n"
+                        : "") +
+                    (options.absentUntilReported ? "" : options.reloadLosesApplet
                         ? "    count=$(cat '" + state + "')\n" +
                           "    if [ \"$count\" = 0 ]; then echo \"(['" + UUID + "'],)\";\n" +
                           "    else echo '(@as [],)'; fi;;\n"
@@ -165,7 +194,8 @@ function scratch(options, body) {
                     "    count=$(cat '" + state + "')\n" +
                     "    echo $((count + 1)) > '" + state + "';;\n" +
                     "  *Eval*)\n" +
-                    "    echo \"(false, '')\";;\n" +
+                    "    echo \"" + (options.evalException ? "(false, '{}')" : "(false, '')") +
+                    "\";;\n" +
                     "esac\n");
                 GLib.chmod(bin + "/gdbus", 0o700);
                 options.reloadState = state;
@@ -401,12 +431,44 @@ cases["live xlet paths require an instantiated applet answer"] = function () {
                       absent.stdout + " " + absent.stderr);
         Harness.equal(query("(true, '42')").status, 2,
                       "a non-path Eval result is an observation failure");
-        Harness.equal(query("(false, '\"failed\"')").status, 3,
-                      "a refusal cannot prove a live instance, but is a complete answer");
         Harness.equal(query("(false, '')").status, 3,
-                      "which is exactly what a session with development-tools off replies");
+                      "an empty refusal cannot prove a live instance, but is a complete answer");
+        Harness.equal(query("(false, '{}')").status, 2,
+                      "an exception Cinnamon serialized is an observation failure");
+        Harness.equal(query("(false, '\"failed\"')").status, 2,
+                      "whatever it serialized");
         Harness.equal(query("nonsense").status, 2,
                       "an unparseable reply remains an observation failure");
+    } finally {
+        GLib.spawn_sync(null, ["rm", "-rf", directory], null,
+                        GLib.SpawnFlags.SEARCH_PATH, null);
+    }
+};
+
+cases["a load report is read for this applet, marked or not"] = function () {
+    let directory = GLib.dir_make_tmp("powertoys-load-report-XXXXXX");
+    try {
+        let tool = Harness.testsDir() + "/../tools/cinnamon-xlets.sh";
+        let watch = directory + "/watch";
+        function result(lines) {
+            GLib.file_set_contents(watch, lines.join("\n") + "\n");
+            return Harness.settle(done => Privileged._spawn(
+                ["sh", "-c", '. "$1"; cinnamon_xlet_load_result "$2" "$3"',
+                 "load-report", tool, watch, UUID],
+                status => done(status)), "the load report");
+        }
+        let header = ["Monitoring signals on object /org/Cinnamon owned by org.Cinnamon",
+                      "The name org.Cinnamon is owned by :1.7"];
+        let report = (success, uuid) =>
+            "/org/Cinnamon: org.Cinnamon.XletAddedComplete (" + success + ", '" + uuid + "')";
+        Harness.equal(result(header), 3, "no report yet is its own answer");
+        Harness.equal(result(header.concat([report("true", UUID)])), 0, "a completed load");
+        Harness.equal(result(header.concat([report("false", "!" + UUID)])), 1,
+                      "a failed load of the force-enabled spelling");
+        Harness.equal(result(header.concat([report("true", "prefix-" + UUID)])), 3,
+                      "another applet's report is not this one's");
+        Harness.equal(result(header.concat([report("false", UUID), report("true", UUID)])), 0,
+                      "the latest report is the one that counts");
     } finally {
         GLib.spawn_sync(null, ["rm", "-rf", directory], null,
                         GLib.SpawnFlags.SEARCH_PATH, null);
@@ -682,10 +744,10 @@ cases["a failed uninstall restores assets before the panel setting"] = function 
     });
 };
 
-/* org.Cinnamon.Eval is refused unless the development-tools gsettings key is
- * on, which it is not on a stock session. Reading a live applet's source
+/* A session can refuse org.Cinnamon.Eval. Reading a live applet's source
  * directory is the only thing that needs it, so a refusal must cost the
- * verification and nothing else. It used to cost the whole upgrade. */
+ * verification of the source and nothing else. It used to cost the whole
+ * upgrade. */
 cases["an upgrade completes on a session that refuses Eval"] = function () {
     let options = { evalRefused: true, translationMutation: true };
     scratch(options, tree => {
@@ -707,9 +769,11 @@ cases["a refused Eval says the source could not be checked"] = function () {
     scratch({ evalRefused: true }, tree => {
         let outcome = install(tree, true);
         Harness.equal(outcome.status, 0, "the upgrade succeeded");
-        Harness.ok(outcome.stdout.indexOf("development-tools") >= 0,
+        Harness.ok(outcome.stdout.indexOf("could not be checked") >= 0,
                    "the unverified source is stated rather than silently assumed: " +
                    outcome.stdout);
+        Harness.equal(outcome.stdout.indexOf("development-tools"), -1,
+                      "without blaming a setting the Eval handler does not read");
         Harness.ok(outcome.stdout.indexOf("Reloaded the running applet") >= 0,
                    "alongside what did happen: " + outcome.stdout);
     });
@@ -723,6 +787,54 @@ cases["a refused Eval still requires the applet to be loaded"] = function () {
         Harness.equal(read(tree.target + "/marker"), "old", "the prior tree was restored");
         Harness.equal(read(tree.target + "/applet.js"), null,
                       "the replacement that did not start was removed");
+    });
+};
+
+cases["a refused Eval waits through an absent applet for its load report"] = function () {
+    /* While the reload runs Cinnamon lists no instance; that absence is a
+     * valid answer to wait through, not a reason to roll back. */
+    scratch({ evalRefused: true, reportDelay: 0.5, absentUntilReported: true }, tree => {
+        let outcome = install(tree, true);
+        Harness.equal(outcome.status, 0,
+                      "a report arriving after the first look still counts: " + outcome.stderr);
+        Harness.equal(read(tree.target + "/applet.js"), "new applet.js",
+                      "the replacement stayed published");
+    });
+};
+
+cases["a failed initialization of an enabled applet is not a running one"] = function () {
+    /* Cinnamon still lists the enabled definition, with its applet null. */
+    scratch({ evalRefused: true, loadReports: ["false", "true"] }, tree => {
+        let outcome = install(tree, true);
+        Harness.ok(outcome.status !== 0, "the failed load fails the upgrade");
+        Harness.ok(outcome.stderr.indexOf("the replacement did not start") >= 0,
+                   "and is reported as not started: " + outcome.stderr);
+        Harness.equal(read(tree.target + "/marker"), "old", "the prior tree was restored");
+        Harness.ok(outcome.stderr.indexOf("Restored and reloaded") >= 0,
+                   "and reloaded, which Cinnamon reported as complete: " + outcome.stderr);
+        Harness.equal(outcome.stdout.indexOf("Reloaded the running applet"), -1,
+                      "nothing claims the replacement is running");
+    });
+};
+
+cases["a refused Eval with no load report is not observed"] = function () {
+    scratch({ evalRefused: true, watchUnavailable: true }, tree => {
+        let outcome = install(tree, true);
+        Harness.ok(outcome.status !== 0, "an unobservable reload fails the upgrade");
+        Harness.ok(outcome.stderr.indexOf("could not verify that the replacement started") >= 0,
+                   "and says it could not verify, not that it failed: " + outcome.stderr);
+        Harness.equal(read(tree.target + "/marker"), "old", "the prior tree was restored");
+    });
+};
+
+cases["an Eval exception is not a refusal"] = function () {
+    scratch({ evalRefused: true, evalException: true }, tree => {
+        let outcome = install(tree, true);
+        Harness.ok(outcome.status !== 0,
+                   "an exception is not downgraded to membership-only confirmation");
+        Harness.ok(outcome.stderr.indexOf("could not verify that the replacement started") >= 0,
+                   "it stays an observation error: " + outcome.stderr);
+        Harness.equal(read(tree.target + "/marker"), "old", "the prior tree was restored");
     });
 };
 
