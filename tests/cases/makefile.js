@@ -426,7 +426,7 @@ function writeExecutable(path, source) {
     GLib.chmod(path, 0o700);
 }
 
-function transition(action, udevSource, withCounter, signalPublish) {
+function transition(action, udevSource, withCounter, signalPublish, environment) {
     let directory = GLib.dir_make_tmp("powertoys-rapl-transition-XXXXXX");
     try {
         let bin = directory + "/bin";
@@ -461,8 +461,9 @@ function transition(action, udevSource, withCounter, signalPublish) {
         let tool = Harness.testsDir() + "/../tools/rapl-access.sh";
         let outcome = Harness.settle(done => Privileged._spawn(
             ["env", "PATH=" + path, "DESTDIR=",
-             "POWERTOYS_POWERCAP_ROOT=" + powercap, "POWERTOYS_LOG=" + log,
-             "sh", tool, action, source, destination, "adm", directory],
+             "POWERTOYS_POWERCAP_ROOT=" + powercap, "POWERTOYS_LOG=" + log].concat(
+                Object.keys(environment || {}).map(key => key + "=" + environment[key]),
+                ["sh", tool, action, source, destination, "adm", directory]),
             (status, stderr) => done({
                 status: status,
                 stderr: stderr,
@@ -892,4 +893,62 @@ cases["a transition lock that cannot be opened is reported in its own words"] = 
                    "and the reason is the tool's own: " + outcome.stderr);
         GLib.chmod(closed, 0o755);
     });
+};
+
+/* The live group check needs getent, and without it a rule naming a group
+ * that does not exist was published anyway. A PATH carrying every command the
+ * tool uses except getent stands in for a machine without it. */
+function withoutGetent(directory) {
+    let bin = directory + "/bin-no-getent";
+    GLib.mkdir_with_parents(bin, 0o755);
+    for (let command of ["sh", "dirname", "flock", "install", "mktemp", "sed", "chmod",
+                         "chgrp", "mv", "cp", "rm", "cat", "sleep", "touch", "printf"]) {
+        let found = GLib.find_program_in_path(command);
+        if (found !== null)
+            GLib.file_set_contents(bin + "/" + command,
+                                   "#!/bin/sh\nexec " + found + " \"$@\"\n");
+        GLib.chmod(bin + "/" + command, 0o755);
+    }
+    writeExecutable(bin + "/udevadm",
+        "#!/bin/sh\nprintf 'udevadm %s\\n' \"$*\" >> \"$POWERTOYS_LOG\"\n");
+    return bin;
+}
+
+function raplWithoutGetent(destdir) {
+    return withScratch("powertoys-rapl-no-getent", directory => {
+        let bin = withoutGetent(directory);
+        let rules = directory + "/rules";
+        GLib.mkdir_with_parents(rules, 0o755);
+        GLib.file_set_contents(directory + "/source.rules", "GROUP=@GROUP@\n");
+        GLib.file_set_contents(rules + "/99.rules", "old rule\n");
+        GLib.file_set_contents(directory + "/calls", "");
+        return Harness.settle(done => Privileged._spawn(
+            ["/usr/bin/env", "PATH=" + bin, "DESTDIR=" + (destdir ? directory + "/stage" : ""),
+             "POWERTOYS_POWERCAP_ROOT=" + directory + "/powercap",
+             "POWERTOYS_LOG=" + directory + "/calls",
+             "sh", Harness.testsDir() + "/../tools/rapl-access.sh", "install",
+             directory + "/source.rules", rules + "/99.rules", "adm", directory + "/lock"],
+            (status, stderr) => done({
+                status: status,
+                stderr: stderr,
+                rule: Harness.readFile(rules + "/99.rules"),
+                calls: Harness.readFile(directory + "/calls"),
+            })), "the RAPL install without getent");
+    });
+}
+
+cases["a live RAPL install without getent fails before publishing"] = function () {
+    let outcome = raplWithoutGetent(false);
+    Harness.ok(outcome.status !== 0, "an unverifiable group fails the install");
+    Harness.ok(outcome.stderr.indexOf("getent") >= 0,
+               "and says what is missing: " + outcome.stderr);
+    Harness.equal(outcome.rule, "old rule\n", "the previous rule is still published");
+    Harness.equal(outcome.calls, "", "and udev was not touched");
+};
+
+cases["a staged RAPL install needs no getent"] = function () {
+    let outcome = raplWithoutGetent(true);
+    Harness.equal(outcome.status, 0,
+                  "the target machine's accounts are not this one's: " + outcome.stderr);
+    Harness.equal(outcome.rule, "GROUP=adm\n", "the staged rule is published");
 };

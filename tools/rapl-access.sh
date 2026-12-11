@@ -63,7 +63,12 @@ install_rule() {
     # A rule naming a group that does not exist fails at every event, and the
     # user sees only a missing package-power row after a successful install.
     # Staging into a DESTDIR is for another machine's accounts, so not there.
-    if [ -z "${DESTDIR:-}" ] && command -v getent >/dev/null 2>&1; then
+    # A live install that cannot ask has not checked, so it does not proceed.
+    if [ -z "${DESTDIR:-}" ]; then
+        command -v getent >/dev/null 2>&1 || {
+            echo "getent is required to check that the group $GROUP exists" >&2
+            return 1
+        }
         getent group "$GROUP" >/dev/null || {
             echo "no such group: $GROUP" >&2
             return 1
