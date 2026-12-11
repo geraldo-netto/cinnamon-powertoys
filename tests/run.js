@@ -1,6 +1,6 @@
 #!/usr/bin/env cjs
 /*
- * Runs every case file in tests/cases.
+ * Runs every case file under tests/cases, subdirectories included.
  *
  * A case file exports one object called `cases`, keyed by what the case
  * claims, whose values are functions that throw when the claim is false.
@@ -17,7 +17,6 @@
  */
 
 const GLib = imports.gi.GLib;
-const Gio = imports.gi.Gio;
 const System = imports.system;
 
 /* The runner is the only thing that knows where it was started from. */
@@ -36,6 +35,7 @@ imports.searchPath.unshift(ROOT + "/tools");
 imports.searchPath.unshift(TESTS);
 const Harness = imports.harness;
 const MutationPlan = imports.mutation_plan;
+const Sources = imports.sources;
 Harness.setRoot(ROOT);
 
 /*
@@ -50,20 +50,18 @@ if (coverage) {
     Harness.setCoverageDir(coverage);
 }
 
+/* Every case file, down as well as across, named by its path under cases/
+ * without the extension - the listing and the names the mutation planner
+ * uses, so a nested file is found and ordered the same way by both. */
 function caseFiles() {
-    let names = [];
-    let directory = Gio.File.new_for_path(TESTS + "/cases");
-    if (!directory.query_exists(null))
-        return names;
-    let entries = directory.enumerate_children("standard::name", Gio.FileQueryInfoFlags.NONE, null);
-    let info;
-    while ((info = entries.next_file(null)) !== null) {
-        let name = info.get_name();
-        if (name.substr(-3) === ".js")
-            names.push(name.slice(0, -3));
-    }
-    entries.close(null);
-    return names.sort();
+    return Sources.jsFiles(TESTS + "/cases", "").map(name => name.slice(0, -3));
+}
+
+function caseModule(file) {
+    let module = imports.cases;
+    for (let part of file.split("/"))
+        module = module[part];
+    return module;
 }
 
 let filters = [];
@@ -93,7 +91,7 @@ caseLoop:
 for (let file of MutationPlan.prioritize(caseFiles(), priorities)) {
     let module;
     try {
-        module = imports.cases[file];
+        module = caseModule(file);
     } catch (error) {
         failed++;
         failures.push(file + ": will not load: " + error);
