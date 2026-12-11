@@ -218,6 +218,72 @@ cases["a failed translation rollback retains its recovery backup"] = function ()
     });
 };
 
+/* Removal is one transaction too: a failure or an interruption partway
+ * through a two-language uninstall puts the complete previous set back,
+ * rather than leaving whichever catalogues had not been reached yet. */
+function uninstallWithRemoval(stub, body) {
+    installedTree('[ "$1" = -o ] && cp "$3" "$2"', tree => {
+        let german = tree.locale + "/de/LC_MESSAGES/" + Harness.UUID + ".mo";
+        let french = tree.locale + "/fr/LC_MESSAGES/" + Harness.UUID + ".mo";
+        let other = tree.locale + "/fr/LC_MESSAGES/another-application.mo";
+        write(german, "old german catalogue");
+        write(french, "old french catalogue");
+        write(other, "keep me");
+        let remove = tree.bin + "/rm";
+        GLib.file_set_contents(remove, [
+            "#!/bin/sh",
+            "for argument in \"$@\"; do",
+            "  case \"$argument\" in */fr/LC_MESSAGES/" + Harness.UUID + ".mo)",
+            "    if [ ! -e \"" + tree.directory + "/stubbed\" ]; then",
+            "      : > \"" + tree.directory + "/stubbed\"",
+            "      " + stub,
+            "    fi;;",
+            "  esac",
+            "done",
+            "exec /usr/bin/rm \"$@\"",
+            "",
+        ].join("\n"));
+        GLib.chmod(remove, 0o700);
+        body(actionResult(tree, "uninstall"), { german: german, french: french,
+                                               other: other, tree: tree });
+    });
+}
+
+cases["a failed catalogue removal restores the complete previous set"] = function () {
+    uninstallWithRemoval("exit 9", (result, paths) => {
+        Harness.ok(result.status !== 0, "the failed removal reaches the caller");
+        Harness.equal(read(paths.german), "old german catalogue",
+                      "the catalogue removed first is back");
+        Harness.equal(read(paths.french), "old french catalogue",
+                      "and the one whose removal failed is unchanged");
+        Harness.equal(read(paths.other), "keep me", "another domain was untouched");
+    });
+};
+
+cases["an interrupted catalogue removal restores the complete previous set"] = function () {
+    uninstallWithRemoval("kill -TERM \"$PPID\"", (result, paths) => {
+        Harness.ok(result.status !== 0, "the interruption reaches the caller");
+        Harness.equal(read(paths.german), "old german catalogue",
+                      "the catalogue removed first is back");
+        Harness.equal(read(paths.french), "old french catalogue",
+                      "and so is the one being removed when the signal arrived");
+        Harness.equal(read(paths.other), "keep me", "another domain was untouched");
+    });
+};
+
+cases["a catalogue removal leaves no transaction state behind"] = function () {
+    uninstallWithRemoval(":", (result, paths) => {
+        Harness.equal(result.status, 0, "the removal commits: " + result.stderr);
+        Harness.equal(read(paths.german), null, "the first catalogue is gone");
+        Harness.equal(read(paths.french), null, "and the second");
+        Harness.equal(read(paths.other), "keep me", "another domain was untouched");
+        let [, listing] = GLib.spawn_sync(null, ["ls", "-A", paths.tree.locale], null,
+                                          GLib.SpawnFlags.SEARCH_PATH, null);
+        Harness.deepEqual(ByteArray.toString(listing).trim().split("\n").sort(), ["de", "fr"],
+                          "no backup or staging directory was left in the locale root");
+    });
+};
+
 cases["an unknown translation action fails without changing catalogues"] = function () {
     installedTree('[ "$1" = -o ] && cp "$3" "$2"', tree => {
         let french = tree.locale + "/fr/LC_MESSAGES/" + Harness.UUID + ".mo";
