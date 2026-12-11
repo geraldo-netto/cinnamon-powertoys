@@ -284,6 +284,47 @@ cases["a catalogue removal leaves no transaction state behind"] = function () {
     });
 };
 
+/* A standalone run takes the applet target's deployment lock, beside a
+ * target it does not otherwise touch. Run over a root that did not exist, it
+ * leaves that root holding what it published and nothing else. */
+function standaloneOver(tree, action) {
+    let root = tree.directory + "/root";
+    let environment = GLib.get_environ();
+    environment = GLib.environ_setenv(environment, "PATH",
+        tree.bin + ":" + (GLib.getenv("PATH") || ""), true);
+    let result = GLib.spawn_sync(null, [tree.script, action, root + "/share/locale"],
+                                 environment, GLib.SpawnFlags.NONE, null);
+    let [, listing] = GLib.spawn_sync(null, ["sh", "-c", 'cd "$1" 2>/dev/null && find . | sort',
+                                             "listing", root],
+                                      null, GLib.SpawnFlags.SEARCH_PATH, null);
+    return { status: result[3], stderr: ByteArray.toString(result[2] || []),
+             listing: ByteArray.toString(listing).trim() };
+}
+
+cases["a standalone run that changes nothing leaves nothing behind"] = function () {
+    installedTree('[ "$1" = -o ] && cp "$3" "$2"', tree => {
+        for (let action of ["uninstall", "install"]) {
+            let result = standaloneOver(tree, action);
+            Harness.equal(result.status, 0, action + " over an empty root: " + result.stderr);
+            Harness.equal(result.listing, "", action + " left no lock and no directory: " +
+                          result.listing);
+        }
+    });
+};
+
+cases["a standalone install leaves only its catalogues behind"] = function () {
+    installedTree('[ "$1" = -o ] && cp "$3" "$2"', tree => {
+        write(tree.po + "/fr.po", "french catalogue");
+        let result = standaloneOver(tree, "install");
+        Harness.equal(result.status, 0, "the install completes: " + result.stderr);
+        Harness.equal(result.listing,
+                      [".", "./share", "./share/locale", "./share/locale/fr",
+                       "./share/locale/fr/LC_MESSAGES",
+                       "./share/locale/fr/LC_MESSAGES/" + Harness.UUID + ".mo"].join("\n"),
+                      "no applets directory or lock file beside the catalogue");
+    });
+};
+
 cases["an unknown translation action fails without changing catalogues"] = function () {
     installedTree('[ "$1" = -o ] && cp "$3" "$2"', tree => {
         let french = tree.locale + "/fr/LC_MESSAGES/" + Harness.UUID + ".mo";

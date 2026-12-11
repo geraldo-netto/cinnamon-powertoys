@@ -30,19 +30,51 @@ esac
 # target whose catalogues are being changed.
 . "$SOURCE_ROOT/tools/deployment-lock.sh"
 DEPLOYMENT_TARGET=$(dirname "$LOCALE_DIR")/cinnamon/applets/$UUID
+DEPLOYMENT_PARENT=$(dirname "$DEPLOYMENT_TARGET")
+
+# A standalone run over a tree with no applet directory has to create one to
+# hold its lock, and that directory and lock are then all it would leave in a
+# tree it was asked to change only the catalogues of. Such a tree has no live
+# applet for the lock to protect once this run is over - the staged install's
+# contract - so the lock file and the directories made for it go again on the
+# way out. An inherited lock belongs to the caller, and a lock beside an
+# existing applet directory stays, as the live install keeps its own.
+LOCK_ANCESTOR=
+if [ -z "${POWERTOYS_DEPLOYMENT_LOCK_HELD:-}" ] && [ ! -d "$DEPLOYMENT_PARENT" ]; then
+    LOCK_ANCESTOR=$(dirname "$DEPLOYMENT_PARENT")
+    while [ ! -d "$LOCK_ANCESTOR" ]; do
+        LOCK_ANCESTOR=$(dirname "$LOCK_ANCESTOR")
+    done
+fi
+
+# Removed last, after every concurrent run was already excluded; the open
+# descriptor keeps this run's hold until it exits. rmdir leaves a directory
+# anything else has written into since.
+release_lock_artifacts() {
+    [ -n "$LOCK_ANCESTOR" ] || return 0
+    rm -f -- "$(deployment_lock_path "$DEPLOYMENT_TARGET")"
+    created=$DEPLOYMENT_PARENT
+    while [ "$created" != "$LOCK_ANCESTOR" ] && rmdir -- "$created" 2>/dev/null; do
+        created=$(dirname "$created")
+    done
+}
+
 acquire_deployment_lock "$DEPLOYMENT_TARGET"
+trap 'status=$?; trap - EXIT; release_lock_artifacts; exit "$status"' EXIT
+trap 'exit 1' HUP INT TERM
+
+installed_any=no
+for mo in "$LOCALE_DIR"/*/LC_MESSAGES/"$UUID.mo"; do
+    if [ -f "$mo" ]; then
+        installed_any=yes
+        break
+    fi
+done
 
 # Nothing of this domain installed is nothing to remove, and no reason to
 # create the locale root or anything in it.
-if [ "$ACTION" = uninstall ]; then
-    installed_any=no
-    for mo in "$LOCALE_DIR"/*/LC_MESSAGES/"$UUID.mo"; do
-        if [ -f "$mo" ]; then
-            installed_any=yes
-            break
-        fi
-    done
-    [ "$installed_any" = yes ] || exit 0
+if [ "$ACTION" = uninstall ] && [ "$installed_any" = no ]; then
+    exit 0
 fi
 
 if [ "$ACTION" = install ]; then
@@ -53,6 +85,9 @@ if [ "$ACTION" = install ]; then
             break
         fi
     done
+
+    # No translation to publish and none installed to prune: the same.
+    [ "$has_sources" = yes ] || [ "$installed_any" = yes ] || exit 0
 
     if [ "$has_sources" = yes ] && ! command -v msgfmt > /dev/null 2>&1; then
         echo "msgfmt not found, skipping translations (install the gettext package)" >&2
@@ -98,10 +133,10 @@ cleanup() {
     if [ "$BACKUP_RETAINED" != yes ] && [ -n "$BACKUP" ]; then
         rm -rf -- "$BACKUP"
     fi
+    release_lock_artifacts
     exit "$status"
 }
 trap cleanup EXIT
-trap 'exit 1' HUP INT TERM
 
 # Back up this domain only. The locale directories also contain every other
 # application's catalogues and are never replaced wholesale.
