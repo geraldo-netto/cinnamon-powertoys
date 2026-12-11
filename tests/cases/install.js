@@ -748,3 +748,137 @@ cases["a staged uninstall says nothing about the running system"] = function () 
                       "a staged removal reports nothing about this machine");
     });
 };
+
+/* A source tree carrying the real installer, uninstaller and every tool they
+ * call - the translation publisher included, which takes the installer's
+ * deployment lock over rather than its own - and a minimal applet. */
+function realTree(body) {
+    let directory = GLib.dir_make_tmp("powertoys-real-tools-XXXXXX");
+    try {
+        let source = directory + "/source";
+        let applet = source + "/files/" + UUID;
+        let root = Harness.testsDir() + "/..";
+        GLib.mkdir_with_parents(applet + "/lib", 0o755);
+        GLib.mkdir_with_parents(applet + "/ui", 0o755);
+        GLib.mkdir_with_parents(applet + "/po", 0o755);
+        GLib.mkdir_with_parents(source + "/tools", 0o755);
+        for (let name of ["applet.js", "metadata.json", "settings-schema.json",
+                          "powertoys-helper"])
+            GLib.file_set_contents(applet + "/" + name, "new " + name + "\n");
+        GLib.file_set_contents(source + "/install.sh", Harness.readFile(root + "/install.sh"));
+        GLib.chmod(source + "/install.sh", 0o700);
+        for (let name of ["uninstall.sh", "deployment-lock.sh", "cinnamon-xlets.sh",
+                          "install-translations.sh"]) {
+            GLib.file_set_contents(source + "/tools/" + name,
+                                   Harness.readFile(root + "/tools/" + name));
+            GLib.chmod(source + "/tools/" + name, 0o700);
+        }
+        return body({ directory: directory, source: source, stage: directory + "/stage" });
+    } finally {
+        GLib.spawn_sync(null, ["rm", "-rf", directory], null,
+                        GLib.SpawnFlags.SEARCH_PATH, null);
+    }
+}
+
+function stagedRun(tree, script, prefix, environment) {
+    return Harness.settle(done => Privileged._spawn(
+        ["env", "DESTDIR=" + tree.stage, "PREFIX=" + prefix].concat(environment || [],
+            ["sh", tree.source + "/" + script]),
+        (status, stderr, stdout) => done({ status: status, stderr: stderr,
+                                           stdout: stdout || "" })),
+    "the staged " + script);
+}
+
+cases["an equivalent prefix spelling is the same deployment target"] = function () {
+    realTree(tree => {
+        let target = tree.stage + "/share/cinnamon/applets/" + UUID;
+        for (let prefix of ["/share/", "/share//", "/./share"]) {
+            let installed = stagedRun(tree, "install.sh", prefix);
+            Harness.equal(installed.status, 0,
+                          "a staged install with PREFIX=" + prefix + " completes: " +
+                          installed.stderr);
+            Harness.equal(read(target + "/applet.js"), "new applet.js",
+                          "and publishes the applet");
+            let removed = stagedRun(tree, "tools/uninstall.sh", prefix);
+            Harness.equal(removed.status, 0,
+                          "a staged uninstall with PREFIX=" + prefix + " completes: " +
+                          removed.stderr);
+            Harness.equal(GLib.file_test(target, GLib.FileTest.EXISTS), false,
+                          "and removes it");
+        }
+    });
+};
+
+/* The inherited lock is the descriptor, not the name in the environment: it
+ * has to be a lock on this target's own lock file, whatever the spelling. */
+function inheritedLock(script, target, holderTarget) {
+    let tool = Harness.testsDir() + "/../tools/deployment-lock.sh";
+    return Harness.settle(done => Privileged._spawn(
+        ["sh", "-c", script, "inherited-lock", tool, target, holderTarget || target],
+        (status, stderr, stdout) => done({ status: status, stderr: stderr,
+                                           stdout: (stdout || "").trim() })),
+    "an inherited deployment lock");
+}
+
+cases["an inherited lock on the same target is accepted under any spelling"] = function () {
+    let directory = GLib.dir_make_tmp("powertoys-inherited-lock-XXXXXX");
+    try {
+        let target = directory + "/share/cinnamon/applets/" + UUID;
+        let outcome = inheritedLock(
+            "set -eu; . \"$1\"; acquire_deployment_lock \"$2\"\n" +
+            "sh -c '. \"$1\"; acquire_deployment_lock \"$2\" && echo accepted' child \"$1\" \"$3\"",
+            target, directory + "/share//cinnamon/./applets/" + UUID);
+        Harness.equal(outcome.status, 0, "the child reuses the parent's lock: " + outcome.stderr);
+        Harness.equal(outcome.stdout, "accepted", "under an equivalent spelling");
+    } finally {
+        GLib.spawn_sync(null, ["rm", "-rf", directory], null,
+                        GLib.SpawnFlags.SEARCH_PATH, null);
+    }
+};
+
+cases["an inherited lock on another target is refused"] = function () {
+    let directory = GLib.dir_make_tmp("powertoys-inherited-lock-XXXXXX");
+    try {
+        let target = directory + "/share/cinnamon/applets/" + UUID;
+        let other = directory + "/other/cinnamon/applets/" + UUID;
+        /* Whatever the environment claims, fd 9 is a lock on another file. */
+        let outcome = inheritedLock(
+            "set -eu; . \"$1\"; acquire_deployment_lock \"$3\"\n" +
+            "POWERTOYS_DEPLOYMENT_LOCK_HELD=\"$2\" sh -c " +
+            "'. \"$1\"; acquire_deployment_lock \"$2\" && echo accepted' child \"$1\" \"$2\"",
+            target, other);
+        Harness.ok(outcome.status !== 0, "a lock on another target does not cover this one");
+        Harness.equal(outcome.stdout, "", "and nothing was accepted");
+        Harness.ok(outcome.stderr.indexOf("deployment lock") >= 0,
+                   "the refusal is explained: " + outcome.stderr);
+    } finally {
+        GLib.spawn_sync(null, ["rm", "-rf", directory], null,
+                        GLib.SpawnFlags.SEARCH_PATH, null);
+    }
+};
+
+cases["a claimed lock that another process holds is refused"] = function () {
+    let directory = GLib.dir_make_tmp("powertoys-inherited-lock-XXXXXX");
+    try {
+        let target = directory + "/share/cinnamon/applets/" + UUID;
+        let ready = directory + "/ready";
+        /* The right file on fd 9, but a separate open of it: the lock is the
+         * holder's, and this process only claims it. */
+        let outcome = inheritedLock(
+            "set -eu; . \"$1\"\n" +
+            "( acquire_deployment_lock \"$2\"; : > '" + ready + "'; sleep 1 ) &\n" +
+            "while [ ! -f '" + ready + "' ]; do sleep 0.01; done\n" +
+            "lock=$(dirname \"$2\")/.$(basename \"$2\").deployment.lock\n" +
+            "POWERTOYS_DEPLOYMENT_LOCK_HELD=\"$2\" sh -c " +
+            "'. \"$1\"; acquire_deployment_lock \"$2\" && echo accepted' child \"$1\" \"$2\" " +
+            "9>>\"$lock\" || status=$?\n" +
+            "wait\n" +
+            "exit \"${status:-0}\"",
+            target);
+        Harness.ok(outcome.status !== 0, "the holder's exclusion stands");
+        Harness.equal(outcome.stdout, "", "and nothing was accepted");
+    } finally {
+        GLib.spawn_sync(null, ["rm", "-rf", directory], null,
+                        GLib.SpawnFlags.SEARCH_PATH, null);
+    }
+};
