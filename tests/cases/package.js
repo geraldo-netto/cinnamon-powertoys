@@ -280,6 +280,28 @@ cases["a payload carrying the ledger is refused before anything is packaged"] = 
                "the packaging job's guard names TODO.md too");
 };
 
+cases["a linked payload directory fails the build rather than vanishing"] = function () {
+    /* The layout gate refuses this first; the packager must not rely on it. */
+    temporary(directory => {
+        let copy = directory + "/tree";
+        GLib.mkdir_with_parents(copy, 0o755);
+        Harness.settle(done => Privileged._spawn(
+            ["sh", "-c",
+             'cd "$1" && cp -R files polkit tools info.json README.md screenshot.png "$2" && ' +
+             'printf "#!/bin/sh\\nexit 0\\n" > "$2/tools/check-layout.sh" && ' +
+             'mv "$2/files/$3/icons" "$2/icons-elsewhere" && ' +
+             'ln -s "$2/icons-elsewhere" "$2/files/$3/icons"',
+             "tree-copy", root(), copy, UUID],
+            (status, stderr) => done({ status: status, stderr: stderr })), "the tree copy");
+        let output = directory + "/dist";
+        let result = build(output, { root: copy });
+        Harness.ok(result.status !== 0, "a linked directory fails the build: " + result.stderr);
+        Harness.ok(result.stderr.indexOf("icons") >= 0, "naming it: " + result.stderr);
+        Harness.equal(GLib.file_test(output, GLib.FileTest.EXISTS) &&
+                      Gio_children(output).length > 0, false, "and nothing was written");
+    });
+};
+
 cases["the release target and its job are wired to the tool"] = function () {
     let makefile = Harness.readFile(root() + "/Makefile");
     Harness.ok(makefile.indexOf("PACKAGE_TOOL := tools/build-package.py") >= 0,

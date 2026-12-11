@@ -90,11 +90,14 @@ def payload(root: Path, uuid: str) -> list[tuple[str, Path]]:
         (f"{uuid}/files/{uuid}/", base),
     ]
     for path in sorted(base.rglob("*")):
+        # rglob does not descend into a linked directory, so a link would
+        # leave its whole subtree out of the archive without a word.
+        if path.is_symlink():
+            fail(f"{path} is a link, not a file or directory the archive can carry")
         if path.is_dir():
-            if not path.is_symlink():
-                entries.append((f"{uuid}/files/{uuid}/{path.relative_to(base)}/", path))
+            entries.append((f"{uuid}/files/{uuid}/{path.relative_to(base)}/", path))
             continue
-        if not path.is_file() or path.is_symlink():
+        if not path.is_file():
             fail(f"{path} is not a regular file")
         entries.append((f"{uuid}/files/{uuid}/{path.relative_to(base)}", path))
     for name in WRAPPER_ASSETS:

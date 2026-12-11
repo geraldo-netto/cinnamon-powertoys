@@ -101,6 +101,29 @@ cases["anything else at the top level of the payload is refused"] = function () 
         GLib.file_set_contents(xlet + "/.eslintrc", "{}\n"));
 };
 
+/* A link stands for whatever it points at, and the archive cannot carry it:
+ * the packaging tool skipped a linked directory, so a release with a linked
+ * icons/ passed every check and shipped no icons. */
+cases["a runtime asset of the wrong type or behind a link is refused"] = function () {
+    refuses("a linked icons directory", (tree, xlet) => {
+        GLib.spawn_sync(null, ["mv", xlet + "/icons", tree + "/icons-elsewhere"], null,
+                        GLib.SpawnFlags.SEARCH_PATH, null);
+        GLib.spawn_sync(null, ["ln", "-s", tree + "/icons-elsewhere", xlet + "/icons"],
+                        null, GLib.SpawnFlags.SEARCH_PATH, null);
+    });
+    refuses("a linked file further down", (tree, xlet) =>
+        GLib.spawn_sync(null, ["ln", "-s", xlet + "/applet.js", xlet + "/lib/alias.js"],
+                        null, GLib.SpawnFlags.SEARCH_PATH, null));
+    refuses("a directory where applet.js should be", (tree, xlet) => {
+        remove(xlet + "/applet.js");
+        GLib.mkdir_with_parents(xlet + "/applet.js", 0o755);
+    });
+    refuses("a file where lib/ should be", (tree, xlet) => {
+        remove(xlet + "/lib");
+        GLib.file_set_contents(xlet + "/lib", "not a directory\n");
+    });
+};
+
 cases["files/ holds the payload directory and nothing else"] = function () {
     refuses("a second directory beside the payload", tree =>
         GLib.mkdir_with_parents(tree + "/files/another@example", 0o755));

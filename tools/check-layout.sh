@@ -34,19 +34,32 @@ done
 # could come apart, and the way they come apart is silent: an asset added to
 # the allowed list and not to the required one is optional without anybody
 # deciding that, and one added the other way round can never be shipped.
+# A trailing slash marks a directory; everything else is a regular file.
 RUNTIME_ENTRIES="applet.js metadata.json settings-schema.json stylesheet.css
-icon.png powertoys-helper lib ui icons po"
+icon.png powertoys-helper lib/ ui/ icons/ po/"
 
 for required in $RUNTIME_ENTRIES; do
-    [ -e "$XLET_DIR/$required" ] || fail "missing runtime asset $required"
+    name=${required%/}
+    path=$XLET_DIR/$name
+    [ -e "$path" ] || [ -L "$path" ] || fail "missing runtime asset $name"
+    if [ "$name" != "$required" ]; then
+        [ -d "$path" ] || fail "runtime asset $name is not a directory"
+    else
+        [ -f "$path" ] || fail "runtime asset $name is not a regular file"
+    fi
 done
+
+# The archive carries files and directories, not links: a linked asset either
+# vanishes from it or ships something other than what was checked here.
+linked=$(find "$XLET_DIR" -type l -print -quit)
+[ -z "$linked" ] || fail "runtime payload entry is a link: $linked"
 
 for entry in "$XLET_DIR"/* "$XLET_DIR"/.[!.]* "$XLET_DIR"/..?*; do
     [ -e "$entry" ] || [ -L "$entry" ] || continue
     name=${entry##*/}
     allowed=no
     for candidate in $RUNTIME_ENTRIES; do
-        [ "$name" = "$candidate" ] && allowed=yes
+        [ "$name" = "${candidate%/}" ] && allowed=yes
     done
     [ "$allowed" = yes ] || fail "unexpected top-level runtime entry $name"
 done
