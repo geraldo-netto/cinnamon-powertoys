@@ -955,6 +955,98 @@ cases["a device announced twice before either answer arrives is proxied once"] =
     monitor.destroy();
 };
 
+/* A manager whose EnumerateDevices answer waits for the case to hand it over,
+ * so a DeviceAdded can land between the ask and the answer. */
+function heldEnumeration(paths) {
+    let manager = managerFor(paths);
+    manager.EnumerateDevicesRemote = onDone => { manager.enumerate = () => onDone([paths], null); };
+    return manager;
+}
+
+cases["an enumeration waits for a device proxy a DeviceAdded already asked for"] = function () {
+    /*
+     * The announcement asked for the proxy first, and the enumeration naming
+     * the same path counted it as done while the proxy was still on its way.
+     * Ready arrived with no rows, and a proxy that then failed left nothing
+     * to say the walk had not succeeded.
+     */
+    let manager = heldEnumeration([BAT0]);
+    let bus = busFor(manager, { [BAT0]: proxyFor() }, { holdDevices: true });
+    let monitor = monitorOn(bus);
+    manager.signals["DeviceAdded"](manager, null, [BAT0]);
+    manager.enumerate();
+
+    Harness.equal(monitor.counts.ready, 0, "not ready while the joined proxy is pending");
+    Harness.equal(monitor.available, false, "nor available");
+    while (bus.waiting.length)
+        bus.answer();
+    Harness.equal(monitor.counts.ready, 1, "ready once it has arrived");
+    Harness.equal(monitor.available, true, "available");
+    Harness.deepEqual(monitor.snapshot().map(entry => entry.path), [BAT0], "with its row");
+    Harness.equal(bus.asked.filter(path => path === BAT0).length, 1, "from one proxy");
+    monitor.destroy();
+};
+
+cases["a joined device proxy that fails fails the enumeration and is retried"] = function () {
+    logging(() => {
+        let manager = heldEnumeration([BAT0]);
+        let bus = busFor(manager, { [DISPLAY]: proxyFor(), [BAT0]: proxyFor() },
+                         { holdDevices: true });
+        let timers = retryTimers(bus);
+        let monitor = monitorOn(bus);
+        while (bus.waiting.length)
+            bus.answer();
+        let original = bus.device;
+        let refused = false;
+        bus.device = function (path, onDone, cancellable) {
+            if (path === BAT0 && !refused) {
+                refused = true;
+                bus.asked.push(path);
+                bus.waiting.push(() => onDone(null, new Error("device timeout")));
+                return;
+            }
+            original(path, onDone, cancellable);
+        };
+        manager.signals["DeviceAdded"](manager, null, [BAT0]);
+        manager.enumerate();
+        Harness.equal(monitor.counts.ready, 0, "the walk waits for the joined proxy");
+        bus.answer();
+
+        Harness.equal(monitor.counts.ready, 1, "its failure is the walk's answer");
+        Harness.equal(monitor.available, false, "which did not succeed");
+        Harness.equal(Object.keys(timers.pending).length, 1, "so re-enumeration is armed");
+
+        manager.EnumerateDevicesRemote = onDone => onDone([[BAT0]], null);
+        bus.device = original;
+        timers.fire();
+        while (bus.waiting.length)
+            bus.answer();
+        Harness.equal(monitor.available, true, "the retry succeeds");
+        Harness.deepEqual(monitor.snapshot().map(entry => entry.path), [BAT0],
+                          "with the device it could not reach before");
+        Harness.equal(bus.asked.filter(path => path === BAT0).length, 2,
+                      "asked for once per attempt, never twice at once");
+        monitor.destroy();
+    });
+};
+
+cases["a joined device removed while pending settles the enumeration once"] = function () {
+    let manager = heldEnumeration([BAT0]);
+    let bus = busFor(manager, { [BAT0]: proxyFor() }, { holdDevices: true });
+    retryTimers(bus);
+    let monitor = monitorOn(bus);
+    manager.signals["DeviceAdded"](manager, null, [BAT0]);
+    manager.enumerate();
+    manager.signals["DeviceRemoved"](manager, null, [BAT0]);
+
+    Harness.equal(monitor.counts.ready, 1, "the removal answered the walk waiting on it");
+    while (bus.waiting.length)
+        bus.answer();
+    Harness.equal(monitor.counts.ready, 1, "and the late proxy answer does not answer again");
+    Harness.deepEqual(monitor.snapshot(), [], "nor adopt the removed device");
+    monitor.destroy();
+};
+
 cases["a device that goes away while its proxy is on the way is not taken on"] = function () {
     /*
      * A headset switched off between the ask and the answer. _removeDevice had

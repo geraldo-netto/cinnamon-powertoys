@@ -131,9 +131,10 @@ const UPowerMonitor = class UPowerMonitor {
         this._bus = bus || systemBus();
         this._devices = new Map();
         this._deviceSignals = new Map();
-        /* Paths whose proxy has been asked for and has not arrived; see
-         * _addDevice, which is where both of the reasons are. */
-        this._adding = new Set();
+        /* Paths whose proxy has been asked for and has not arrived, each with
+         * the callers waiting on that one ask; see _addDevice, which is where
+         * the reasons are. */
+        this._adding = new Map();
         this._manager = null;
         this._display = null;
         this._busSignalIds = [];
@@ -496,20 +497,41 @@ const UPowerMonitor = class UPowerMonitor {
      * menu row until the applet was reloaded. So a removal disowns the ask,
      * and an answer nobody is waiting for any more is dropped rather than
      * adopted.
+     *
+     * A second caller for a path already on its way joins that ask rather
+     * than being told it is done. The enumeration naming a path a DeviceAdded
+     * had just asked for used to count it as adopted at once, so the walk
+     * reported ready with no row for it, and a proxy that then failed left the
+     * walk claiming a success nothing had had.
      */
     _addDevice(path, done, generation) {
         generation = generation === undefined ? this._generation : generation;
-        let settle = success => {
-            if (done)
-                done(success);
-        };
 
-        if (this._devices.has(path) || this._adding.has(path)) {
-            settle(true);
+        if (this._devices.has(path)) {
+            if (done)
+                done(true);
+            return;
+        }
+        let joined = this._adding.get(path);
+        if (joined) {
+            joined.push(done || null);
             return;
         }
 
-        this._adding.add(path);
+        let waiters = [done || null];
+        /* Every caller hears the one outcome. A DeviceAdded passes no done; it
+         * is the menu that hears about it, once, through _onChanged. */
+        let settle = success => {
+            let announced = false;
+            for (let waiter of waiters) {
+                if (waiter)
+                    waiter(success);
+                else
+                    announced = true;
+            }
+            return announced;
+        };
+        this._adding.set(path, waiters);
         this._requestDevice(path, (proxy, error) => {
             if (generation !== this._generation) {
                 settle(false);
@@ -517,14 +539,17 @@ const UPowerMonitor = class UPowerMonitor {
             }
             /* False where the device went away while this was in flight, which
              * is _removeDevice having taken the path back out. */
-            let wanted = this._adding.delete(path);
+            let wanted = this._adding.get(path) === waiters;
+            if (wanted)
+                this._adding.delete(path);
             if (this.destroyed || !wanted) {
                 settle(false);
                 return;
             }
+            let walking = waiters.some(waiter => waiter !== null);
             if (error || !proxy) {
                 this._dropAnnouncedDevice(
-                    path, done,
+                    path, walking,
                     "cannot proxy " + path + ": " +
                     (error ? error.message : "no proxy"));
                 settle(false);
@@ -536,7 +561,7 @@ const UPowerMonitor = class UPowerMonitor {
                 signalId = proxy.connect("g-properties-changed", changed);
             } catch (signalError) {
                 this._dropAnnouncedDevice(
-                    path, done,
+                    path, walking,
                     "cannot subscribe to " + path + ": " + signalError);
                 settle(false);
                 return;
@@ -544,9 +569,7 @@ const UPowerMonitor = class UPowerMonitor {
             this._failures.recover("device:" + path);
             this._devices.set(path, proxy);
             this._deviceSignals.set(path, signalId);
-            if (done)
-                done(true);
-            else
+            if (settle(true) && !walking)
                 this._onChanged();
         });
     }
@@ -568,12 +591,12 @@ const UPowerMonitor = class UPowerMonitor {
      * available = false and the retry, because there the daemon really is the
      * thing that did not answer.
      *
-     * An enumeration walk passes a `done`, and it already reports its own
-     * outcome to the caller, so it is only told.
+     * An enumeration walk waiting on the path already reports its own outcome
+     * to the caller, so it is only told.
      */
-    _dropAnnouncedDevice(path, done, message) {
+    _dropAnnouncedDevice(path, walking, message) {
         this._failures.report("device:" + path, message);
-        if (!done)
+        if (!walking)
             this._onChanged();
     }
 
