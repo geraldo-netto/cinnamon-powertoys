@@ -28,11 +28,23 @@ const SliderInput = class SliderInput {
         options = options || {};
         this._control = control;
         this._view = view;
+        this._destroyed = false;
         this._scroll = new ScrollGatherer.ScrollGatherer({
             settleMs: ScrollGatherer.SETTLE_MS,
             timers: options.timers,
-            apply: steps => this._control.stepBy(steps, () => this._view.sync()),
+            apply: steps => this._control.stepBy(steps, () => this._redraw("sync")),
         });
+    }
+
+    /*
+     * A reply redraws the row only while there is a row. The widgets go with
+     * it, and a drag's write or a wheel's step can still be out when they do:
+     * the control answers it and settles regardless, which is what keeps its
+     * queue honest, but what the answer would have redrawn has been disposed.
+     */
+    _redraw(what) {
+        if (!this._destroyed)
+            this._view[what]();
     }
 
     /* KeyedList keeps a row whose control object was replaced. */
@@ -49,19 +61,24 @@ const SliderInput = class SliderInput {
      * under a handle at 50.
      */
     drag(fraction) {
+        if (this._destroyed)
+            return;
         let wanted = Math.round(fraction * 100 / STEP) * STEP;
         if (wanted === this._control.target)
             return;
-        this._control.setPercentage(wanted, () => this._view.showValue());
+        this._control.setPercentage(wanted, () => this._redraw("showValue"));
     }
 
     /* A wheel notch, or a fraction of one. Gathered, then applied as one
      * stepBy from wherever the control is going. */
     scroll(amount) {
+        if (this._destroyed)
+            return;
         this._scroll.gather(amount);
     }
 
     destroy() {
+        this._destroyed = true;
         Log.release("the slider's wheel", () => this._scroll.cancel());
     }
 };

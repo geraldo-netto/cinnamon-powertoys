@@ -177,3 +177,30 @@ cases["a gathered wheel moves the row's current control and redraws"] = function
     Harness.equal(clock.count(), 0, "teardown drops a flick that has not settled");
     Harness.deepEqual(second.drain(), [], "so nothing is written for it");
 };
+
+cases["a row destroyed before its replies touches no widget"] = function () {
+    /*
+     * The row's widgets are disposed with it, while a drag's write and a
+     * wheel's step are still out. Their replies used to redraw what had been
+     * disposed. The control still answers and settles; the row does not
+     * listen any more.
+     */
+    let clock = timers();
+    let monitor = monitorAt(40);
+    let drawn = view();
+    let input = new SliderInput.SliderInput(monitor, drawn, { timers: clock });
+    input.drag(0.8);
+    input.scroll(1);
+    clock.settle();
+    Harness.equal(monitor.waiting.length, 1, "the drag's write is out, the step held behind it");
+
+    input.destroy();
+    Harness.deepEqual(monitor.drain(), [80, 85], "both writes still reach the monitor");
+    Harness.equal(monitor.percentage, 85, "and settle the control");
+    Harness.deepEqual([drawn.shown, drawn.synced], [0, 0], "without redrawing a disposed row");
+
+    input.drag(0.2);
+    input.scroll(1);
+    clock.settle();
+    Harness.deepEqual(monitor.drain(), [], "and a destroyed row asks for nothing more");
+};
