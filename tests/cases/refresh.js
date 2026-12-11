@@ -7,6 +7,7 @@
 
 const Harness = imports.harness;
 
+const Log = Harness.requireXlet("./lib/log.js");
 const Refresh = Harness.requireXlet("./lib/refresh.js");
 
 function coalescer(options) {
@@ -152,4 +153,55 @@ cases["a request with no caller to answer is still a sweep"] = function () {
     Harness.equal(state.sweeps.length, 1, "the sweep runs for its own sake");
     state.sweeps.shift()(true);
     Harness.equal(state.changes, 1, "and what it found is still announced");
+};
+
+cases["an observer that throws does not keep the others from hearing"] = function () {
+    /*
+     * The waiters and the change notification were called bare, so the first
+     * waiter to throw stopped the next waiter and the announcement - and the
+     * throw went back into whatever sweep had just answered.
+     */
+    let state = coalescer();
+    let answers = [];
+    let lines = [];
+    Log.setSink(line => lines.push(line));
+    try {
+        state.it.request(() => { throw new Error("the first waiter failed"); });
+        state.it.request(result => answers.push(result));
+        state.sweeps.shift()(true);
+        state.sweeps.shift()(false);
+    } finally {
+        Log.setSink(null);
+    }
+    Harness.deepEqual(answers, [true], "the second waiter was answered");
+    Harness.equal(state.changes, 1, "the change was announced");
+    Harness.equal(lines.filter(line => line.indexOf("the first waiter failed") >= 0).length, 1,
+                  "and the failure is logged rather than propagated");
+
+    state.it.request(result => answers.push(result));
+    state.sweeps.shift()(true);
+    Harness.deepEqual(answers, [true, true], "a later sweep settles as usual");
+    Harness.equal(state.changes, 2, "and is announced");
+    Harness.equal(state.it.running, false, "with nothing left in flight");
+};
+
+cases["a change observer that throws does not stop the next sweep"] = function () {
+    let lines = [];
+    let sweeps = [];
+    let it = new Refresh.Coalescer({
+        sweep: done => sweeps.push(done),
+        onChanged: () => { throw new Error("the menu failed to redraw"); },
+    });
+    let answers = [];
+    Log.setSink(line => lines.push(line));
+    try {
+        it.request(result => answers.push(result));
+        sweeps.shift()(true);
+        it.request(result => answers.push(result));
+        sweeps.shift()(false);
+    } finally {
+        Log.setSink(null);
+    }
+    Harness.deepEqual(answers, [true, false], "both sweeps answered their callers");
+    Harness.equal(lines.length, 1, "the one failed announcement is logged");
 };

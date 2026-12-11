@@ -21,6 +21,8 @@
  * drive directly.
  */
 
+const Log = require("./lib/log.js");
+
 /*
  * `sweep(done)` does the work and calls `done(changed)`. It is called again for
  * a replay, so it must read the machine afresh each time rather than close over
@@ -116,11 +118,22 @@ const Coalescer = class Coalescer {
         this._running = false;
         let result = this._changed;
         this._changed = false;
+        /* Each observer on its own: one that throws is logged, and neither
+         * the waiters behind it nor the announcement are skipped - nor does
+         * the throw go back into the sweep that has just answered. */
         let waiters = this._waiters.splice(0);
         for (let waiter of waiters)
-            waiter(result);
+            this._deliver(() => waiter(result));
         if (result)
-            this._onChanged();
+            this._deliver(() => this._onChanged());
+    }
+
+    _deliver(observe) {
+        try {
+            observe();
+        } catch (error) {
+            Log.error("a refresh observer failed: " + error);
+        }
     }
 
     /*
