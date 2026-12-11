@@ -658,8 +658,8 @@ cjs tests/run.js      # tests only
 cjs tests/run.js io   # only cases whose name contains "io"
 ```
 
-On every push and pull request the workflow runs `make check` and `make
-coverage`; every measured function must reach the Makefile's 80% default. It
+The workflow is started by hand (a manual dispatch; its push and pull request
+triggers are switched off). It runs `make check` and `make coverage`; every measured function must reach the Makefile's 80% default. It
 then stages installation and uninstallation of the applet, the polkit
 action/helper pair and the RAPL rule, preserving unrelated files around each
 target. Finally it checks that the translation template still matches the
