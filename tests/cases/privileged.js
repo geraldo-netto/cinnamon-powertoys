@@ -416,6 +416,47 @@ cases["what is queued when the applet leaves is answered, not spawned"] = functi
     Harness.equal(helper.waiting.length, 0, "and nothing follows it");
 };
 
+cases["a queued caller that throws at teardown does not keep the rest waiting"] = function () {
+    /*
+     * destroy() answers every queued caller and then lets go of the locator.
+     * A caller that throws from its answer must cost only its own answer: the
+     * callers behind it are still owed theirs, and the locator's probe still
+     * has to be ended.
+     */
+    let helper = deferredHelper();
+    let finished = [];
+    helper.run(["governor", "powersave"], () => finished.push("governor"));
+    helper.run(["epp", "power"], () => {
+        finished.push("epp");
+        throw new Error("the menu has gone");
+    });
+    helper.run(["boost", "1"], result => finished.push("boost " + result.code));
+    let released = 0;
+    let destroyLocator = helper._locator.destroy.bind(helper._locator);
+    helper._locator.destroy = () => {
+        released++;
+        destroyLocator();
+    };
+
+    let lines = [];
+    Log.setSink(line => lines.push(line));
+    try {
+        helper.destroy();
+    } finally {
+        Log.setSink(null);
+    }
+
+    Harness.deepEqual(finished, ["epp", "boost shutting-down"],
+                      "the caller behind the one that threw was still answered");
+    Harness.equal(released, 1, "the locator was still released");
+    Harness.equal(helper._locator._destroyed, true, "and it is stopped");
+    Harness.equal(lines.filter(line => line.indexOf("the menu has gone") >= 0).length, 1,
+                  "the throwing caller is logged rather than propagated");
+    helper.answer(0);
+    Harness.deepEqual(finished, ["epp", "boost shutting-down", "governor"],
+                      "the change already running still finishes");
+};
+
 cases["the change already on screen is left to finish"] = function () {
     /* Its dialog is up, the user asked for it and may be halfway through
      * typing; taking that away is worse than letting it complete. */

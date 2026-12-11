@@ -302,6 +302,33 @@ cases["the command queue stops a command it started while being destroyed"] = fu
     Harness.equal(queue.busy, false, "so teardown leaves nothing outstanding");
 };
 
+cases["the command queue finishes teardown when the transport will not stop"] = function () {
+    /*
+     * A cancellation handle that throws is a transport that could not end its
+     * command. Teardown asked it to and has to go on: the waiting callers are
+     * still answered, the queue is still stopped, and the refusal is logged
+     * rather than escaping into whatever was removing the applet.
+     */
+    let queue = new CommandQueue.CommandQueue(() => ({
+        cancel: () => { throw new Error("no such process"); },
+    }));
+    let answered = [];
+    queue.run(["running"], (output, status) => answered.push(["running", status]));
+    queue.run(["waiting"], (output, status) => answered.push(["waiting", status]));
+
+    logging(lines => {
+        queue.destroy();
+        Harness.equal(lines.length, 1, "the refused cancellation is logged once");
+        Harness.ok(lines[0].indexOf("no such process") >= 0, "naming why");
+    });
+
+    Harness.deepEqual(answered, [["waiting", -1]],
+                      "the waiting caller was answered even though the running one would not stop");
+    let late = [];
+    queue.run(["late"], (output, status) => late.push(status));
+    Harness.deepEqual(late, [-1], "and the queue is stopped, not half torn down");
+};
+
 cases["the shared DDC command boundary settles throws and duplicate replies"] = function () {
     let lines = [];
     Log.setSink(line => lines.push(line));
