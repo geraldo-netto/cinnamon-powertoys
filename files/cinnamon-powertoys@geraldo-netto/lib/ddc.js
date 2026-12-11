@@ -85,10 +85,16 @@ function _commandFailureKey(argv) {
  * the same failure a timeout would have given it. Without it a teardown could
  * only forget about a running ddcutil, leaving an armed source and a process
  * holding the I2C bus for the rest of CALL_TIMEOUT_MS.
+ *
+ * A command that is ended - cancelled or timed out - answers once its process
+ * has exited, not when it was asked to. The answer is what hands the transport
+ * to the next command, and answering at the kill let a second ddcutil start
+ * while the first could still be on the bus.
  */
 function runCommand(argv, onDone, failureLog) {
     let timeoutId = 0;
     let process;
+    let ending = false;
     let cancellable = new Gio.Cancellable();
     let failures = failureLog || new Log.FailureLog();
     let failureKey = _commandFailureKey(argv);
@@ -103,22 +109,39 @@ function runCommand(argv, onDone, failureLog) {
         onDone(output, status);
     });
 
+    /* Kill the child and settle with the failure once it has exited. The read
+     * is cancelled, so its callback is not the evidence; waiting on the
+     * process is. */
+    let end = () => {
+        if (ending || finish.called)
+            return;
+        ending = true;
+        if (timeoutId) {
+            GLib.source_remove(timeoutId);
+            timeoutId = 0;
+        }
+        cancellable.cancel();
+        try {
+            process.force_exit();
+        } catch (e) {
+            /* already gone */
+        }
+        process.wait_async(null, (source, result) => {
+            try {
+                source.wait_finish(result);
+            } catch (e) {
+                /* it exited; how is not this caller's business */
+            }
+            finish("", -1);
+        });
+    };
+
     /* Whoever holds this can end the command early. Settling with the timeout
      * outcome keeps one answer per command: a caller that has already been
      * told cannot be told again, and one still waiting is not left waiting. */
     let handle = {
         cancel() {
-            if (finish.called)
-                return;
-            cancellable.cancel();
-            if (process) {
-                try {
-                    process.force_exit();
-                } catch (e) {
-                    /* already gone */
-                }
-            }
-            finish("", -1);
+            end();
         },
     };
 
@@ -139,16 +162,14 @@ function runCommand(argv, onDone, failureLog) {
         timeoutId = 0;
         failures.report(
             failureKey, "ddcutil did not answer in time, giving up on it");
-        try {
-            process.force_exit();
-        } catch (e) {
-            /* already gone */
-        }
-        finish("", -1);
+        end();
         return GLib.SOURCE_REMOVE;
     });
 
     process.communicate_utf8_async(null, cancellable, (source, result) => {
+        /* An ended command is answered by end(), once its process is gone. */
+        if (ending)
+            return;
         if (!finish.called)
             failures.recover(failureKey);
         try {

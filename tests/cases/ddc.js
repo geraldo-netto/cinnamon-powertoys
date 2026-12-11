@@ -1793,6 +1793,160 @@ cases["letting go of DDC ends the command that is on the bus"] = function () {
     }
 };
 
+/*
+ * A command that says which process it is and then hangs, the way ddcutil
+ * does on a monitor that takes the connection and never answers. The pid is
+ * what tells a case whether the child had really gone by the time the
+ * transport was handed to the next command: a process that has been killed
+ * but not yet reaped is still in /proc.
+ */
+function hanging(directory, name) {
+    let pidFile = directory + "/" + name + ".pid";
+    return {
+        argv: ["sh", "-c", "echo $$ > '" + pidFile + "'; exec sleep 30"],
+        pid() {
+            let deadline = GLib.get_monotonic_time() + 5000000;
+            while (!GLib.file_test(pidFile, GLib.FileTest.EXISTS) ||
+                   String(GLib.file_get_contents(pidFile)[1]).trim() === "") {
+                if (GLib.get_monotonic_time() > deadline)
+                    Harness.fail(name + " never said which process it was");
+                GLib.MainContext.default().iteration(false);
+                GLib.usleep(1000);
+            }
+            return imports.byteArray.toString(GLib.file_get_contents(pidFile)[1]).trim();
+        },
+    };
+}
+
+/* Running, as opposed to gone or a zombie: a zombie has let go of the bus and
+ * is only waiting for its parent to read its status. */
+function alive(pid) {
+    let [read, stat] = (() => {
+        try {
+            return GLib.file_get_contents("/proc/" + pid + "/stat");
+        } catch (e) {
+            return [false, null];
+        }
+    })();
+    if (!read)
+        return false;
+    let state = imports.byteArray.toString(stat).replace(/^.*\) /, "")[0];
+    return state !== "Z" && state !== "X";
+}
+
+function inTemporary(body) {
+    let directory = GLib.dir_make_tmp("powertoys-ddc-XXXXXX");
+    try {
+        return body(directory);
+    } finally {
+        GLib.spawn_sync(null, ["rm", "-rf", directory], null,
+                        GLib.SpawnFlags.SEARCH_PATH, null);
+    }
+}
+
+cases["an ended command answers only once its process has gone"] = function () {
+    /*
+     * Cancelling and timing out both asked the child to die and answered at
+     * once, which handed the transport to the next ddcutil while the old one
+     * could still be on the bus. The answer is now the evidence that it has
+     * exited, in both ways a command is ended.
+     */
+    inTemporary(directory => {
+        for (let ending of ["cancel", "timeout"]) {
+            let command = hanging(directory, ending);
+            let seen = null;
+            let outcome = null;
+            /* Whether the answer came from inside the timer that killed the
+             * child, which is an answer given before anything had exited. */
+            let killing = false;
+            let realAdd = GLib.timeout_add;
+            GLib.timeout_add = function (priority, delay, callback) {
+                if (delay !== Ddc.CALL_TIMEOUT_MS)
+                    return realAdd(priority, delay, callback);
+                return realAdd(priority, ending === "timeout" ? 200 : 60000, () => {
+                    killing = true;
+                    try {
+                        return callback();
+                    } finally {
+                        killing = false;
+                    }
+                });
+            };
+            try {
+                logging(() => {
+                    outcome = Harness.settle(done => {
+                        let handle = Ddc.runCommand(command.argv, (output, status) => {
+                            seen = { status: status, alive: alive(command.pid()),
+                                     killing: killing };
+                            done(seen);
+                        });
+                        if (ending === "cancel") {
+                            command.pid();
+                            handle.cancel();
+                            Harness.equal(seen, null,
+                                          "cancel() did not answer before the child exited");
+                        }
+                    }, "the " + ending + " of a hanging command");
+                });
+            } finally {
+                GLib.timeout_add = realAdd;
+            }
+            Harness.equal(outcome.status, -1, ending + " settles as a failure");
+            Harness.equal(outcome.killing, false, ending + " did not answer from inside the kill");
+            Harness.equal(outcome.alive, false, "after the " + ending + "ed child had exited");
+        }
+    });
+};
+
+cases["a restart does not reach the bus before the stopped command has exited"] = function () {
+    /*
+     * stop() ends the probe that is out and start() asks for another. The
+     * scheduler held the second until the first answered, and the first used
+     * to answer the moment it was asked to die, so the second ddcutil started
+     * beside a first that was still running.
+     */
+    inTemporary(directory => {
+        let spawned = [];
+        let control = new Ddc.DdcBacklight(null, (argv, onDone) => {
+            let command = hanging(directory, "probe" + spawned.length);
+            spawned.push({
+                command: command,
+                beforeAlive: spawned.map(earlier => alive(earlier.command.pid())),
+            });
+            return Ddc.runCommand(command.argv, onDone);
+        });
+        control.start();
+        Harness.equal(spawned.length, 1, "the first probe is out");
+        spawned[0].command.pid();
+
+        control.stop();
+        control.start();
+        Harness.equal(spawned.length, 1, "the restart waits for the stopped probe");
+
+        Harness.settle(done => {
+            let poll = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 10, () => {
+                if (spawned.length < 2)
+                    return GLib.SOURCE_CONTINUE;
+                done();
+                return GLib.SOURCE_REMOVE;
+            });
+            return poll;
+        }, "the restarted probe");
+        Harness.deepEqual(spawned[1].beforeAlive, [false],
+                          "and starts only once the stopped probe's process has gone");
+        control.destroy();
+        Harness.settle(done => {
+            let poll = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 10, () => {
+                if (control.busy)
+                    return GLib.SOURCE_CONTINUE;
+                done();
+                return GLib.SOURCE_REMOVE;
+            });
+            return poll;
+        }, "the teardown of the restarted probe");
+    });
+};
+
 cases["a timer that is not needed is not left armed"] = function () {
     /*
      * Eight seconds of timer per call, against ten monitors probed every
