@@ -8,3 +8,4 @@
 - Use exactly `| id | status | severity | effort | description |` for all three tables.
 - Use only lowercase statuses: `open` or `in_progress` in Open, `blocked` or `deferred` in Blocked / Deferred, and `rejected` or `wont_fix` in Rejected / Won't fix.
 - Use lowercase `high`, `medium`, or `low` severity and `xs`, `s`, `m`, `l`, or `xl` effort; use `—` when either value is unavailable.
+- Do not add compatibility shims: no deprecated aliases, forwarding or re-export modules, old-name fallbacks, legacy-format readers or migrations, or version branches kept only so old callers, data, or configuration keep working. Change every caller and break the old contract instead.
