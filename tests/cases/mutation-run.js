@@ -1,5 +1,6 @@
 /*
- * What a mutation run's answers rest on: the copy it runs the suite against.
+ * What a mutation run's answers rest on: the copy it runs the suite against,
+ * and what each mutant's run of it is taken to have said.
  *
  * None of it can be checked by running a campaign here - that is the
  * maintainer's to do, by hand - so each piece is held to a fixture instead.
@@ -73,3 +74,39 @@ cases["a part that cannot be copied is named"] = function () {
         }
     });
 };
+
+/* The wait status of a real child, for outcomes read off the same encoding
+ * the mutation tool's child watch is handed. */
+function waitStatus(script) {
+    let [, , , status] = GLib.spawn_sync(null, ["sh", "-c", script], null,
+                                         GLib.SpawnFlags.SEARCH_PATH, null);
+    return status;
+}
+
+cases["a mutant's run is killed, survived, timed out or no answer"] = function () {
+    for (let [script, expected, what] of [
+        ["exit 0", "survived", "every case passed"],
+        ["exit 1", "killed", "a case failed"],
+        ["timeout 0.1 sleep 5", "timeout", "the bound ran out"],
+        ["timeout --kill-after=0.1 0.1 sh -c 'trap \"\" TERM; sleep 5'", "timeout",
+         "the bound ran out and the run had to be killed"],
+        ["exit 2", "error", "the runner was used wrongly"],
+        ["exit 3", "error", "no case was selected"],
+        ["exit 127", "error", "the runner could not be found"],
+        ["timeout 5 /nonexistent/powertoys-runner", "error", "timeout could not start it"],
+        ["kill -TERM $$", "error", "the run was killed from outside"],
+    ]) {
+        Harness.equal(MutationRun.outcome(waitStatus(script)), expected, what);
+    }
+};
+
+cases["only an answered mutant is scored"] = function () {
+    let counts = MutationRun.tally(["killed", "killed", "survived", "timeout", "error",
+                                    "killed"]);
+    Harness.deepEqual(counts, { killed: 3, survived: 1, timeout: 1, error: 1, answered: 4 },
+                      "a timeout and an error are counted beside the answered ones");
+    Harness.deepEqual(MutationRun.tally(["timeout"]),
+                      { killed: 0, survived: 0, timeout: 1, error: 0, answered: 0 },
+                      "so a run of nothing but timeouts has nothing to score");
+};
+

@@ -280,7 +280,7 @@ for (let file of files) {
     if (sample > 0 && candidates.length > sample)
         candidates = shuffled(candidates, seed).slice(0, sample).sort((a, b) => a.line - b.line);
 
-    plans[file] = { original: original, candidates: candidates, killed: 0, survived: [] };
+    plans[file] = { original: original, candidates: candidates, results: [] };
     for (let mutant of candidates)
         pending.push({ file: file, mutant: mutant, order: pending.length });
 }
@@ -341,8 +341,10 @@ for (let name in caseSources)
  * answers something the harness is waiting on - and there is no answer coming,
  * so a run without a limit waits for ever and takes the mutation run with it.
  *
- * A mutant that hangs the suite is a mutant the suite noticed, so the timeout
- * counts as a kill: it is a failure like any other, and a slower one.
+ * Running out of time is not a failing case, though. A mutant that hangs the
+ * suite runs out of it, and so does a survivor on a busy machine, so a timeout
+ * is reported as inconclusive and kept out of the score: see
+ * MutationRun.outcome.
  */
 let suite = ["timeout", "--kill-after=2", "10", "cjs", work + "/tests/run.js"];
 
@@ -422,10 +424,8 @@ function startNext(worker) {
         /* Every case still runs before a survivor is recorded. A killed
          * mutant stops at its first failure, after the cases most likely to
          * reach this library have been moved to the front. */
-        if (status === 0)
-            plans[job.file].survived.push({ mutant: job.mutant, order: job.order });
-        else
-            plans[job.file].killed++;
+        plans[job.file].results.push({ mutant: job.mutant, order: job.order,
+                                       outcome: MutationRun.outcome(status) });
 
         completed++;
         startNext(worker);
@@ -458,25 +458,26 @@ if (workerCount > 0) {
 
 run(["rm", "-rf", work], null);
 
-let totals = { killed: 0, survived: 0 };
-let survivors = [];
+let all = [];
 for (let file of files) {
     let plan = plans[file];
-    plan.survived.sort((a, b) => a.order - b.order);
-    totals.killed += plan.killed;
-    totals.survived += plan.survived.length;
-    for (let survivor of plan.survived)
-        survivors.push({ file: file, mutant: survivor.mutant });
+    plan.results.sort((a, b) => a.order - b.order);
+    for (let result of plan.results)
+        all.push(Object.assign({ file: file }, result));
 
     if (!quiet) {
-        print(file + "  " +
-              Measure.figure(Measure.percentage(plan.killed, plan.candidates.length)) +
-              "  " + plan.killed + " of " + plan.candidates.length + " caught");
+        let counts = MutationRun.tally(plan.results.map(result => result.outcome));
+        print(file + "  " + Measure.figure(Measure.percentage(counts.killed, counts.answered)) +
+              "  " + counts.killed + " of " + counts.answered + " caught" +
+              (counts.timeout + counts.error === 0 ? ""
+                  : ", " + (counts.timeout + counts.error) + " without an answer"));
     }
 }
 
-let total = totals.killed + totals.survived;
+let totals = MutationRun.tally(all.map(result => result.outcome));
+let total = totals.answered;
 let score = Measure.percentage(totals.killed, total);
+let survivors = all.filter(result => result.outcome === "survived");
 
 let unmutated = Sources.unreached(allSources(), files);
 let unmutatedLines = Sources.totalLines(unmutated);
@@ -488,13 +489,30 @@ if (!quiet && unmutated.length > 0) {
         print("           " + entry);
 }
 
-if (survivors.length > 0) {
+function described(result) {
+    return result.file + ":" + result.mutant.line + "  " + result.mutant.from + " -> " +
+        (result.mutant.to === "" ? "(dropped)" : result.mutant.to);
+}
+
+let unanswered = all.filter(result => result.outcome === "timeout" ||
+                                      result.outcome === "error");
+if (survivors.length > 0 || unanswered.length > 0) {
     printerr("");
-    for (let survivor of survivors) {
-        printerr("  survived  " + survivor.file + ":" + survivor.mutant.line + "  " +
-                 survivor.mutant.from + " -> " +
-                 (survivor.mutant.to === "" ? "(dropped)" : survivor.mutant.to));
+    for (let survivor of survivors)
+        printerr("  survived  " + described(survivor));
+    for (let result of unanswered) {
+        printerr((result.outcome === "timeout" ? "  timed out " : "  no answer ") +
+                 described(result));
     }
+}
+
+/* A runner that could not answer about a mutant is a broken run, not a
+ * finding about the suite, whatever the score of the rest. */
+if (totals.error > 0) {
+    printerr("");
+    printerr("mutants FAIL the suite runner failed for " + totals.error +
+             " mutants, listed above; their results say nothing");
+    System.exit(2);
 }
 
 if (score === null || score < minimum) {
@@ -506,5 +524,7 @@ if (score === null || score < minimum) {
 
 print("mutants ok   " + score + "% of " + total + " caught, " +
       survivors.length + " survived" +
+      (totals.timeout === 0 ? ""
+          : "; " + totals.timeout + " timed out, inconclusive and not scored") +
       (unmutated.length === 0 ? ""
           : "; " + unmutatedLines + " lines were not mutated, listed above"));
