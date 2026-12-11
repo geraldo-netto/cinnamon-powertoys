@@ -228,3 +228,21 @@ function parseLcov(text) {
 
     return files;
 }
+
+/*
+ * The manifest's sources that the measurement has nothing usable for.
+ *
+ * The manifest says which modules the run loaded; only the lcov says what
+ * was measured of them. Taking the first for the second marked every applet
+ * file measured when a report carried none of their records, and the gate
+ * went green over zero applet lines. `recorded` is the set of sources the
+ * lcov has a record of at least one executable line for.
+ */
+function unrecorded(manifest, recorded) {
+    let missing = [];
+    for (let name in manifest) {
+        if (!recorded[manifest[name]])
+            missing.push(manifest[name]);
+    }
+    return missing.sort();
+}

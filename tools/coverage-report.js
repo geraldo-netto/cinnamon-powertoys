@@ -62,13 +62,10 @@ function xletDirFrom(sources) {
     return null;
 }
 
-function unmeasuredFiles(sources) {
+function unmeasuredFiles(sources, measured) {
     let xlet = xletDirFrom(sources);
     if (!xlet)
         return [];
-    let measured = {};
-    for (let name in sources)
-        measured[sources[name]] = true;
 
     let all = [];
     let reached = [];
@@ -232,7 +229,9 @@ for (let file of lcov) {
     let source = byName[name];
     if (!source)
         continue;
-    measuredPaths[source] = true;
+    /* A record with no line in it measured nothing, whatever it is called. */
+    if (Object.keys(file.hits).length > 0)
+        measuredPaths[source] = true;
 
     /* The module body itself is not a function anybody wrote; its "coverage"
      * is whether the file was loaded, which the loading case already says. */
@@ -302,7 +301,7 @@ let covered = sum(reports, report => report.totals.covered);
 let appletLines = sum(reports.filter(report => !report.tool),
                       report => report.totals.lines);
 
-let missing = unmeasuredFiles(sources);
+let missing = unmeasuredFiles(sources, measuredPaths);
 let missingLines = Sources.totalLines(missing);
 
 let missingTools = unmeasuredTools(measuredPaths);
@@ -329,6 +328,21 @@ if (!quiet && missingTools.length > 0) {
  * nothing of is a file every gate's answer may depend on and no case has ever
  * executed - which is what scan.js, the tokeniser, once was.
  */
+/*
+ * Loaded is not measured. Every module in the manifest was loaded by a case;
+ * one the lcov has no lines of is one no figure above speaks for, and a gate
+ * that counted it measured would pass over a report with no applet in it.
+ */
+let unrecorded = Measure.unrecorded(sources, measuredPaths);
+if (unrecorded.length > 0) {
+    printerr("coverage FAIL " + unrecorded.length +
+             " loaded modules have no lines in the measurement:");
+    for (let path of unrecorded)
+        printerr("  " + path);
+    printerr("the lcov does not describe the run that loaded them");
+    System.exit(1);
+}
+
 let unloaded = Sources.unexpectedTools(missingTools);
 if (unloaded.length > 0) {
     printerr("coverage FAIL " + unloaded.length +

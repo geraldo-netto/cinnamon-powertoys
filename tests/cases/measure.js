@@ -10,8 +10,10 @@
  * out by hand, so a rule that moves a line moves a figure the case names.
  */
 
+const GLib = imports.gi.GLib;
 const Harness = imports.harness;
 const Measure = imports.measure;
+const Sources = imports.sources;
 
 var cases = {};
 
@@ -172,3 +174,67 @@ cases["the lcov records are read per file"] = function () {
         { path: "/b.js", functions: [], hits: { 1: 1 } },
     ], "every record keeps its functions and line counts, and a comma in a name");
 };
+
+/* ---------------------------------------------------------------- */
+/* the report over a measurement it is handed                        */
+
+const APPLET = {
+    "a": "function a() {\n    return 1;\n}\n",
+    "b": "function b() {\n    return 2;\n}\n",
+};
+
+/* A measurement that loaded both applet modules and wrote a record for each
+ * of `recorded`, beside the records of every tool module the real run loads,
+ * handed to the real report. */
+function reportOver(recorded, extra) {
+    let directory = GLib.dir_make_tmp("powertoys-measure-XXXXXX");
+    try {
+        let tools = Harness.ROOT + "/tools";
+        let manifest = {};
+        let lcov = [];
+        GLib.mkdir_with_parents(directory + "/xlet/lib", 0o755);
+        for (let name in APPLET) {
+            let path = directory + "/xlet/lib/" + name + ".js";
+            GLib.file_set_contents(path, APPLET[name]);
+            manifest["cov_lib_" + name + "_js"] = path;
+            if (recorded.indexOf(name) >= 0)
+                lcov.push("SF:" + path, "FN:1," + name, "DA:2,1", "end_of_record");
+        }
+        for (let name of Sources.jsFiles(tools, "")) {
+            if (Harness.readFile(tools + "/" + name).indexOf("#!") !== 0)
+                lcov.push("SF:" + tools + "/" + name, "DA:1,1", "end_of_record");
+        }
+        GLib.file_set_contents(directory + "/sources.json", JSON.stringify(manifest));
+        GLib.file_set_contents(directory + "/coverage.lcov", lcov.join("\n") + "\n");
+        let [, stdout, stderr, status] = GLib.spawn_sync(directory,
+            ["cjs", tools + "/coverage-report.js", directory].concat(extra || ["--min", "80"]),
+            null, GLib.SpawnFlags.SEARCH_PATH, null);
+        let decoder = new TextDecoder();
+        return { status: status >> 8, output: decoder.decode(stdout) + decoder.decode(stderr) };
+    } finally {
+        GLib.spawn_sync(null, ["rm", "-rf", directory], null, GLib.SpawnFlags.SEARCH_PATH, null);
+    }
+}
+
+cases["loaded modules are measured only where the lcov has their lines"] = function () {
+    Harness.deepEqual(Measure.unrecorded({ x: "/l/a.js", y: "/l/b.js" }, { "/l/a.js": true }),
+                      ["/l/b.js"], "a loaded module with no record is named");
+    Harness.deepEqual(Measure.unrecorded({ x: "/l/a.js" }, { "/l/a.js": true }), [],
+                      "and one with a record is not");
+};
+
+cases["the report fails a measurement missing an applet module's records"] = function () {
+    let whole = reportOver(["a", "b"]);
+    Harness.equal(whole.status, 0, "both recorded passes: " + whole.output);
+
+    let one = reportOver(["a"]);
+    Harness.equal(one.status, 1, "one module unrecorded fails: " + one.output);
+    Harness.ok(/xlet\/lib\/b\.js/.test(one.output) && !/xlet\/lib\/a\.js/.test(one.output),
+               "naming the module with no lines: " + one.output);
+
+    let none = reportOver([]);
+    Harness.equal(none.status, 1, "no applet record at all fails: " + none.output);
+    Harness.ok(/2 loaded modules have no lines/.test(none.output),
+               "naming both: " + none.output);
+};
+
