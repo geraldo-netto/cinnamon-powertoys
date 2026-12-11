@@ -40,17 +40,48 @@ const KeyedList = class KeyedList {
     sync(entries) {
         let key = this._signature(entries);
         if (key !== this._key) {
-            this._key = key;
+            this._key = null;
             this._section.removeAll();
             this._items = new Map();
-            for (let entry of entries) {
-                let item = this._create(entry);
-                this._items.set(entry.key, item);
-                this._section.addMenuItem(item);
-            }
+            this._build(entries);
+            this._key = key;
         }
         for (let entry of entries)
             this._update(this._items.get(entry.key), entry);
+    }
+
+    /*
+     * Every row of a new set, or none of them.
+     *
+     * The signature used to be recorded before the first row was built, so a
+     * row that failed to build or to go in left the ones before it on screen
+     * under a signature claiming the whole set, and the next sync with the
+     * same keys saw nothing to do: the missing row never came back. The
+     * signature is recorded only once every row is in; a failure empties the
+     * section again - destroying a row that was built but never placed, which
+     * nothing else owns - and is passed on, so the next refresh starts over.
+     */
+    _build(entries) {
+        let item = null;
+        try {
+            for (let entry of entries) {
+                item = this._create(entry);
+                this._section.addMenuItem(item);
+                this._items.set(entry.key, item);
+                item = null;
+            }
+        } catch (error) {
+            if (item && typeof item.destroy === "function") {
+                try {
+                    item.destroy();
+                } catch (e) {
+                    /* it is being discarded either way */
+                }
+            }
+            this._items = new Map();
+            this._section.removeAll();
+            throw error;
+        }
     }
 
     get items() {

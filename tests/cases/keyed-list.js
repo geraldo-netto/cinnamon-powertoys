@@ -203,3 +203,53 @@ cases["the rows are what it claims to hold"] = function () {
     list.sync(entries("a", "b"));
     Harness.deepEqual(list.items.map(row => row.key), ["a", "b"], "both of them");
 };
+
+/* A list whose create or insert fails once for one key. */
+function failingOnce(into, key, where) {
+    let failed = false;
+    let destroyed = [];
+    let list = new KeyedList.KeyedList(
+        {
+            removeAll: () => into.removeAll(),
+            addMenuItem: item => {
+                if (where === "insert" && item.key === key && !failed) {
+                    failed = true;
+                    throw new Error("cannot insert " + key);
+                }
+                into.addMenuItem(item);
+            },
+        },
+        entry => {
+            if (where === "create" && entry.key === key && !failed) {
+                failed = true;
+                throw new Error("cannot create " + key);
+            }
+            return { key: entry.key, destroy: () => destroyed.push(entry.key) };
+        });
+    list.destroyed = destroyed;
+    return list;
+}
+
+cases["a row that fails to build leaves no partial set behind it"] = function () {
+    /*
+     * The signature was taken as the section's before any row was built, so
+     * one failure part way through left the rows before it and, with the same
+     * keys signing alike, every later sync took the broken section as up to
+     * date: B never came back.
+     */
+    for (let where of ["create", "insert"]) {
+        let into = section();
+        let list = failingOnce(into, "b", where);
+        Harness.throws(() => list.sync(entries("a", "b", "c")), "the failure is not hidden");
+        Harness.deepEqual(into.rows, [], "the partial rows are taken out after a failed " + where);
+        Harness.deepEqual(list.items, [], "and the list holds none of them");
+        if (where === "insert")
+            Harness.deepEqual(list.destroyed, ["b"],
+                              "the row that never reached the section is destroyed too");
+
+        list.sync(entries("a", "b", "c"));
+        Harness.deepEqual(into.rows.map(row => row.key), ["a", "b", "c"],
+                          "the next identical refresh builds the whole set");
+        Harness.equal(list.items.length, 3, "and holds it");
+    }
+};
