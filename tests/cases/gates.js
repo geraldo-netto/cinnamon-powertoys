@@ -105,6 +105,50 @@ cases["the scope check rejects a name that resolves to nothing"] = function () {
     Harness.equal(clean.status, 0, "an ordinary file passes: " + clean.output);
 };
 
+/* A default is an expression like any other, evaluated where the earlier
+ * parameters are already bound; so is a default inside a destructuring
+ * pattern, wherever the pattern binds. */
+cases["the scope check resolves defaults and destructuring defaults"] = function () {
+    let accepted = statusOver("scope-check.js",
+        "function f(first, second = first + 1, { third = second } = {}, [fourth = third] = []) {\n" +
+        "    return fourth;\n" +
+        "}\n" +
+        "let { fifth = f } = {};\n" +
+        "let [sixth = fifth] = [];\n" +
+        "const g = (one, two = one) => two + sixth;\n" +
+        "g(1);\n");
+    Harness.equal(accepted.status, 0,
+                  "earlier parameters and bindings resolve: " + accepted.output);
+    for (let [what, text, name] of [
+        ["a parameter default", "function f(a = missingDefault) { return a; }\nf();\n",
+         "missingDefault"],
+        ["an arrow parameter default", "const f = (a = missingArrow) => a;\nf();\n",
+         "missingArrow"],
+        ["an object pattern parameter default",
+         "function f({ a = missingObject } = {}) { return a; }\nf();\n", "missingObject"],
+        ["an array pattern parameter default",
+         "function f([a = missingArray] = []) { return a; }\nf();\n", "missingArray"],
+        ["a parameter pattern's own default value",
+         "function f({ a } = missingWhole) { return a; }\nf();\n", "missingWhole"],
+        ["a declaration pattern default", "let { a = missingLet } = {};\nprint(a);\n",
+         "missingLet"],
+        ["a computed pattern key", "let { [missingKey]: a } = {};\nprint(a);\n",
+         "missingKey"],
+        ["a computed literal key", "let o = { [missingLiteral]: 1 };\nprint(o);\n",
+         "missingLiteral"],
+        ["a computed class member", "class C { [missingMember]() {} }\nprint(C);\n",
+         "missingMember"],
+        ["a catch pattern default",
+         "try { print(1); } catch ({ message = missingCatch }) { print(message); }\n",
+         "missingCatch"],
+    ]) {
+        let refused = statusOver("scope-check.js", text);
+        Harness.ok(refused.status !== 0, "an undefined name in " + what + " fails: " +
+                   refused.output);
+        Harness.ok(refused.output.indexOf(name) >= 0, "and is named: " + refused.output);
+    }
+};
+
 cases["the strings check rejects a sentence the template does not carry"] = function () {
     let pot = Harness.xletDir() + "/po/" +
               "cinnamon-powertoys@geraldo-netto.pot";

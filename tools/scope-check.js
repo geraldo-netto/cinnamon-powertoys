@@ -131,6 +131,47 @@ function declareAll(scope, node) {
         declare(scope, name);
 }
 
+function isComputed(key) {
+    return Boolean(key) && key.type === "ComputedName";
+}
+
+/*
+ * The expressions inside a binding form: a default (`{ a = b }`, `[a = b]`)
+ * and a computed key (`{ [k]: a }`). boundNames takes only the names a
+ * pattern binds; these are evaluated, so they are resolved like any other
+ * expression, in the scope the pattern binds into.
+ */
+function patternExpressions(node, out) {
+    if (!node || typeof node !== "object")
+        return out;
+    switch (node.type) {
+    case "ObjectPattern":
+        for (let property of node.properties) {
+            if (isComputed(property.key))
+                out.push(property.key);
+            patternExpressions(property.value || property.argument, out);
+        }
+        break;
+    case "ArrayPattern":
+        for (let element of node.elements)
+            patternExpressions(element, out);
+        break;
+    case "AssignmentExpression":
+    case "AssignmentPattern":
+        patternExpressions(node.left, out);
+        out.push(node.right);
+        break;
+    case "RestElement":
+    case "SpreadExpression":
+    case "SpreadElement":
+        patternExpressions(node.argument, out);
+        break;
+    default:
+        break;
+    }
+    return out;
+}
+
 /*
  * `var` and function declarations reach the whole of the function they are
  * written in, wherever inside it they are written, so they are collected
@@ -203,6 +244,12 @@ const Walk = class Walk {
         if (node.rest)
             declareAll(inner, node.rest);
         declare(inner, "arguments");
+        /* Defaults are evaluated with the parameters bound - SpiderMonkey
+         * keeps a parameter's own default in `defaults`, beside `params` - and
+         * so are the defaults inside a destructured parameter. */
+        this.walk(node.defaults || [], inner);
+        for (let parameter of (node.params || []).concat(node.rest ? [node.rest] : []))
+            this.walk(patternExpressions(parameter, []), inner);
         hoist(node.body, inner);
         this.walk(node.body, inner);
     }
@@ -222,6 +269,11 @@ const Walk = class Walk {
         case "Identifier":
             if (!resolves(scope, node.name))
                 this._report.add(node.name, node.loc);
+            return;
+        case "ComputedName":
+            /* SpiderMonkey's `[expression]` key, in a literal, a class or a
+             * pattern: the expression is evaluated where it is written. */
+            this.walk(node.name, scope);
             return;
         case "FunctionDeclaration":
         case "FunctionExpression":
@@ -245,7 +297,7 @@ const Walk = class Walk {
         case "PropertyDefinition":
             /* `foo` in `{ foo() {} }` names a member, not a variable - unless
              * it is computed, where it is an expression like any other. */
-            if (node.computed)
+            if (node.computed || isComputed(node.key || node.name))
                 this.walk(node.key || node.name, scope);
             this.walk(node.value || node.init || node.body, scope);
             return;
@@ -257,19 +309,21 @@ const Walk = class Walk {
             return;
         case "Property":
         case "ObjectProperty":
-            if (node.computed)
+            if (node.computed || isComputed(node.key))
                 this.walk(node.key, scope);
             this.walk(node.value, scope);
             return;
         case "VariableDeclaration":
             for (let declarator of node.declarations) {
                 declareAll(scope, declarator.id);
+                this.walk(patternExpressions(declarator.id, []), scope);
                 this.walk(declarator.init, scope);
             }
             return;
         case "CatchClause": {
             let inner = newScope(scope);
             declareAll(inner, node.param);
+            this.walk(patternExpressions(node.param, []), inner);
             hoist(node.body, inner);
             this.walk(node.body, inner);
             return;
