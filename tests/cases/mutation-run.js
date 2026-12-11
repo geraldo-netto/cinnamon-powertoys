@@ -110,3 +110,121 @@ cases["only an answered mutant is scored"] = function () {
                       "so a run of nothing but timeouts has nothing to score");
 };
 
+/*
+ * A child that takes its time to go: it says when its TERM handler is in
+ * place, and on TERM waits a moment before writing that it has finished and
+ * exiting - which is what timeout and cjs do while they shut down. Left
+ * alone, it gives up after ten seconds, so a failing case leaks nothing for
+ * long.
+ */
+function slowToExit(directory, name) {
+    return ["sh", "-c",
+            "trap 'sleep 0.3; echo gone > \"$1/$2.gone\"; exit 0' TERM; " +
+            "echo ready > \"$1/$2.ready\"; i=0; " +
+            "while [ $i -lt 200 ]; do sleep 0.05; i=$((i + 1)); done",
+            "slow", directory, name];
+}
+
+/* Runs a main loop until `until` answers true, failing after five seconds
+ * rather than waiting for ever. */
+function spin(until, what) {
+    let context = GLib.MainContext.default();
+    let deadline = GLib.get_monotonic_time() + 5000000;
+    while (!until()) {
+        if (GLib.get_monotonic_time() > deadline)
+            Harness.fail("timed out waiting for " + what);
+        context.iteration(false);
+        GLib.usleep(10000);
+    }
+}
+
+function exists(path) {
+    return GLib.file_test(path, GLib.FileTest.EXISTS);
+}
+
+cases["a finished worker hands its wait status on"] = function () {
+    let workers = new MutationRun.Workers();
+    let statuses = [];
+    workers.start(null, ["sh", "-c", "exit 1"], null, status => statuses.push(status));
+    workers.start(null, ["sh", "-c", "exit 0"], null, status => statuses.push(status));
+    spin(() => statuses.length === 2, "both workers");
+    Harness.deepEqual(statuses.map(MutationRun.outcome).sort(), ["killed", "survived"],
+                      "each exit is read the way a mutant's run is");
+    Harness.equal(workers.running, 0, "and nothing is left running");
+};
+
+cases["stopping waits for every worker to exit before it answers"] = function () {
+    inScratch(directory => {
+        let workers = new MutationRun.Workers();
+        let reported = 0;
+        workers.start(null, slowToExit(directory, "one"), null, () => reported++);
+        workers.start(null, slowToExit(directory, "two"), null, () => reported++);
+        spin(() => exists(directory + "/one.ready") && exists(directory + "/two.ready"),
+             "both workers to be ready");
+
+        let gone = null;
+        Harness.equal(workers.stopping, false, "running, not stopping");
+        workers.stop(() => {
+            gone = [exists(directory + "/one.gone"), exists(directory + "/two.gone")];
+        });
+        Harness.equal(gone, null, "the answer does not come while they are still exiting");
+        Harness.equal(workers.stopping, true, "while they are, the workers are stopping");
+        spin(() => gone !== null, "the workers to settle");
+        Harness.deepEqual(gone, [true, true],
+                          "both had finished exiting when the workspace was handed back");
+        Harness.equal(reported, 0, "a cancelled run is not reported as a result");
+        Harness.equal(workers.running, 0, "nothing is left running");
+    });
+};
+
+cases["a worker that cannot start leaves the others to settle first"] = function () {
+    inScratch(directory => {
+        let workers = new MutationRun.Workers();
+        workers.start(null, slowToExit(directory, "running"), null, () => {});
+        spin(() => exists(directory + "/running.ready"), "the running worker");
+        Harness.throws(() => workers.start(null, ["/nonexistent/powertoys-runner"], null,
+                                           () => {}),
+                       "a runner that cannot be started throws");
+        Harness.equal(workers.running, 1, "and is not counted as running");
+
+        let settled = null;
+        workers.stop(() => {
+            settled = exists(directory + "/running.gone");
+        });
+        workers.stop(() => Harness.fail("a second stop is not a second answer"));
+        spin(() => settled !== null, "the running worker to settle");
+        Harness.equal(settled, true, "the answer waited for the worker that had started");
+        Harness.throws(() => workers.start(null, ["true"], null, () => {}),
+                       "and nothing starts once stopping has begun");
+    });
+};
+
+cases["stopping with nothing running answers at once"] = function () {
+    let workers = new MutationRun.Workers();
+    let answered = false;
+    workers.stop(() => {
+        answered = true;
+    });
+    Harness.equal(answered, true, "no worker is nothing to wait for");
+};
+
+cases["a library that cannot be read is refused before a workspace is made"] = function () {
+    inScratch(directory => {
+        let tree = directory + "/tree";
+        let scratch = directory + "/tmp";
+        GLib.mkdir_with_parents(tree + "/files/" + Harness.UUID + "/lib", 0o755);
+        GLib.mkdir_with_parents(scratch, 0o755);
+        spawn(["cp", "-r", Harness.ROOT + "/tools", tree + "/tools"]);
+        let environment = GLib.environ_setenv(GLib.get_environ(), "TMPDIR", scratch, true);
+        let [, stdout, stderr, status] = GLib.spawn_sync(tree,
+            ["cjs", tree + "/tools/mutate.js", "lib/missing.js"], environment,
+            GLib.SpawnFlags.SEARCH_PATH, null);
+        let decoder = new TextDecoder();
+        let output = decoder.decode(stdout) + decoder.decode(stderr);
+        Harness.equal(status >> 8, 2, "an unreadable library is a usage error: " + output);
+        Harness.ok(/cannot read lib\/missing\.js/.test(output), "naming it: " + output);
+        Harness.equal(spawn(["ls", "-A", scratch]).output.trim(), "",
+                      "and nothing was left in TMPDIR");
+    });
+};
+

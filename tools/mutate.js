@@ -274,7 +274,13 @@ let plans = {};
 let pending = [];
 for (let file of files) {
     let path = XLET + "/" + file;
-    let original = Loader.read(path);
+    let original;
+    try {
+        original = Loader.read(path);
+    } catch (error) {
+        printerr("cannot read " + file + " to mutate it: " + error.message);
+        System.exit(2);
+    }
     let candidates = mutants(original);
 
     if (sample > 0 && candidates.length > sample)
@@ -325,10 +331,17 @@ function sourcesIn(directory, names, prefix) {
     return sources;
 }
 
-let libraryNames = Sources.jsFiles(copy + "/lib", "");
-let caseNames = Sources.jsFiles(work + "/tests/cases", "");
-let librarySources = sourcesIn(copy + "/lib", libraryNames, "lib/");
-let caseSources = sourcesIn(work + "/tests/cases", caseNames, "");
+let librarySources;
+let caseSources;
+try {
+    librarySources = sourcesIn(copy + "/lib", Sources.jsFiles(copy + "/lib", ""), "lib/");
+    caseSources = sourcesIn(work + "/tests/cases",
+                            Sources.jsFiles(work + "/tests/cases", ""), "");
+} catch (error) {
+    printerr("cannot read the copied sources in " + work + ": " + error.message);
+    run(["rm", "-rf", work], null);
+    System.exit(2);
+}
 let namedCaseSources = {};
 for (let name in caseSources)
     namedCaseSources[name.slice(0, -3)] = caseSources[name];
@@ -378,18 +391,26 @@ for (let i = 0; i < workerCount; i++) {
         run(["rm", "-rf", work], null);
         System.exit(2);
     }
-    workers.push({ copy: workerCopy, environment: environmentWith(workerCopy), pid: 0 });
+    workers.push({ copy: workerCopy, environment: environmentWith(workerCopy) });
 }
 
 let next = 0;
 let completed = 0;
 let loop = new GLib.MainLoop(null, false);
-let spawnFlags = GLib.SpawnFlags.SEARCH_PATH |
-    GLib.SpawnFlags.DO_NOT_REAP_CHILD |
-    GLib.SpawnFlags.STDOUT_TO_DEV_NULL |
-    GLib.SpawnFlags.STDERR_TO_DEV_NULL;
+let children = new MutationRun.Workers();
+
+/* Every way out of a running campaign goes through here: the workspace is
+ * the children's until the last of them has exited. */
+function abandon(status) {
+    children.stop(() => {
+        run(["rm", "-rf", work], null);
+        System.exit(status);
+    });
+}
 
 function startNext(worker) {
+    if (children.stopping)
+        return;
     if (next >= pending.length) {
         if (completed === pending.length)
             loop.quit();
@@ -398,49 +419,32 @@ function startNext(worker) {
 
     let job = pending[next++];
     let target = worker.copy + "/" + job.file;
-    GLib.file_set_contents(target, job.mutant.source);
 
-    let spawned;
     try {
-        spawned = GLib.spawn_async(ROOT, suiteFor(job.file), worker.environment,
-                                   spawnFlags, null);
+        GLib.file_set_contents(target, job.mutant.source);
+        children.start(ROOT, suiteFor(job.file), worker.environment, function (status) {
+            GLib.file_set_contents(target, plans[job.file].original);
+
+            /* Every case still runs before a survivor is recorded. A killed
+             * mutant stops at its first failure, after the cases most likely
+             * to reach this library have been moved to the front. */
+            plans[job.file].results.push({ mutant: job.mutant, order: job.order,
+                                           outcome: MutationRun.outcome(status) });
+
+            completed++;
+            startNext(worker);
+        });
     } catch (error) {
         printerr("could not start mutation test: " + error.message);
-        GLib.file_set_contents(target, plans[job.file].original);
-        for (let active of workers) {
-            if (active.pid)
-                run(["kill", "-TERM", String(active.pid)], null);
-        }
-        run(["rm", "-rf", work], null);
-        System.exit(2);
+        abandon(2);
     }
-
-    worker.pid = spawned[1];
-    GLib.child_watch_add(GLib.PRIORITY_DEFAULT, worker.pid, function (pid, status) {
-        GLib.spawn_close_pid(pid);
-        worker.pid = 0;
-        GLib.file_set_contents(target, plans[job.file].original);
-
-        /* Every case still runs before a survivor is recorded. A killed
-         * mutant stops at its first failure, after the cases most likely to
-         * reach this library have been moved to the front. */
-        plans[job.file].results.push({ mutant: job.mutant, order: job.order,
-                                       outcome: MutationRun.outcome(status) });
-
-        completed++;
-        startNext(worker);
-    });
 }
 
 /* Do not leave timeout/CJS descendants behind when an interactive run is
  * cancelled. GNU timeout forwards TERM to the command it supervises. */
 function interrupted(signal) {
-    for (let worker of workers) {
-        if (worker.pid)
-            run(["kill", "-TERM", String(worker.pid)], null);
-    }
-    run(["rm", "-rf", work], null);
-    System.exit(128 + signal);
+    abandon(128 + signal);
+    return GLib.SOURCE_REMOVE;
 }
 
 let signalSources = [];
