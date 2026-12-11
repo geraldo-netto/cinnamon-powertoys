@@ -438,7 +438,9 @@ non-interactive script that draws nothing. It grants nothing else: the helper
 takes six fixed commands - the five changes and the protocol handshake - and
 checks every value against the list the kernel itself advertises where there is
 one, and against a fixed range where the kernel advertises nothing: `boost`
-against `0|1`, and the charge threshold against 20-100. `make check` fails if any of that is widened.
+against `0|1`, and the charge threshold against 20-100, written as a plain
+decimal number with no sign or leading zero. `make check` fails if any of that
+is widened.
 
 **Why the second file.** Authentication makes the selected executable root, so
 that path must be one its caller cannot rewrite before or after authorisation.

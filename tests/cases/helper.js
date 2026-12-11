@@ -414,3 +414,34 @@ cases["every change the menu describes is one the helper takes"] = function () {
     }
     Harness.ok(checked > 2, "only " + checked + " descriptions checked, which is too few");
 };
+
+/* A threshold is one bounded decimal number. Shell arithmetic reads a leading
+ * zero as octal, so `060` lowered a start to 43 rather than 55 and `080` was an
+ * arithmetic error nobody had worded; a number too long for the shell's
+ * integers was the same. Each is refused as a value, before any write. */
+cases["a padded or oversized charge threshold is refused before any write"] = function () {
+    for (let value of ["060", "080", "0100", "00", "99999999999999999999", "1000"]) {
+        scratch({ BAT0: { start: 70, end: 80 } }, tree => {
+            let outcome = run(tree, ["charge-threshold", value]);
+            Harness.equal(outcome.code, "invalid-value",
+                          value + " is refused as a value: " + outcome.diagnostic);
+            Harness.equal(contents(tree.supply + "/BAT0/charge_control_start_threshold"), "70",
+                          value + " lowered no start");
+            Harness.equal(contents(tree.supply + "/BAT0/charge_control_end_threshold"), "80",
+                          value + " changed no end");
+        });
+    }
+};
+
+cases["the threshold bounds are inclusive decimal numbers"] = function () {
+    for (let [value, start] of [["20", "15"], ["100", "70"]]) {
+        scratch({ BAT0: { start: 70, end: 80 } }, tree => {
+            let outcome = run(tree, ["charge-threshold", value]);
+            Harness.equal(outcome.applied, true, value + " applies: " + outcome.diagnostic);
+            Harness.equal(contents(tree.supply + "/BAT0/charge_control_end_threshold"), value,
+                          value + " is the end");
+            Harness.equal(contents(tree.supply + "/BAT0/charge_control_start_threshold"), start,
+                          value + " leaves the start at " + start);
+        });
+    }
+};

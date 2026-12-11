@@ -282,9 +282,16 @@ set_platform_profile() {
     write_node "$PLATFORM_PROFILE" "$value" "the firmware would not take the profile: $value"
 }
 
+# One decimal contract: digits only, no leading zero and at most three of them,
+# all settled by pattern before the value meets a comparison or the shell's
+# arithmetic. That arithmetic reads a leading zero as octal - `060` would lower
+# a start to 43, `080` is an unworded error - and a number longer than the
+# shell's integers is an error of its own.
 validate_threshold() {
     case "$1" in
         ''|*[!0-9]*) die invalid-value "charge threshold expects a number" ;;
+        0?*) die invalid-value "charge threshold expects a decimal number without leading zeros" ;;
+        ????*) die invalid-value "charge threshold must be between 20 and 100" ;;
     esac
     if [ "$1" -lt 20 ] || [ "$1" -gt 100 ]; then
         die invalid-value "charge threshold must be between 20 and 100"
